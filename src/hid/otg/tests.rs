@@ -1545,6 +1545,54 @@ fn reset_drops_the_queue_and_releases_every_device() {
     assert_eq!(e.code(), "refused");
 }
 
+/// A keyboard whose first write stops until the test lets it go, then fails with EAGAIN: the
+/// writer holds that report (taken from the queue) while the reset runs.
+struct HeldWrite {
+    log: Log,
+    first: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+}
+impl ReportIo for HeldWrite {
+    fn write(&mut self, r: &[u8]) -> io::Result<usize> {
+        if let Some((entered, go)) = self.first.take() {
+            entered.send(()).unwrap();
+            go.recv().unwrap();
+            return Err(io::Error::from_raw_os_error(libc::EAGAIN));
+        }
+        self.log.lock().unwrap().push(r.to_vec());
+        Ok(r.len())
+    }
+}
+
+#[test]
+fn reset_drops_the_report_the_writer_holds() {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel();
+    let log = Log::default();
+    let kbd = HeldWrite {
+        log: log.clone(),
+        first: Some((entered_tx, go_rx)),
+    };
+    let h = OtgHid::from_parts(
+        Box::new(kbd),
+        Box::new(Fake::default()),
+        Box::new(Fake::default()),
+        None,
+        None,
+        true,
+        None,
+    );
+    h.key(key("KeyA"), true);
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the writer took the press");
+    let rx = h.reset(ResetLevel::Reset).unwrap();
+    // The press fails with EAGAIN after the reset cleared the queue: it is not put back.
+    go_tx.send(()).unwrap();
+    block_on_reset(rx).unwrap();
+    assert!(h.wait_idle(Duration::from_secs(5)));
+    assert_eq!(*log.lock().unwrap(), vec![vec![0u8; 8]]);
+}
+
 #[test]
 fn reset_with_the_host_not_reading_says_so() {
     let t = Tmp::new();

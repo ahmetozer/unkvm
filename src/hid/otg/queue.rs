@@ -168,6 +168,8 @@ pub struct ReportQueue<T: Report> {
     pub merged: u64,
     /// Reports dropped because the queue was full.
     pub dropped: u64,
+    /// Times [`Self::clear`] ran: a report taken before the last clear is stale.
+    pub clears: u64,
 }
 
 impl<T: Report> Default for ReportQueue<T> {
@@ -185,6 +187,7 @@ impl<T: Report> ReportQueue<T> {
             merge_at,
             merged: 0,
             dropped: 0,
+            clears: 0,
         }
     }
 
@@ -250,6 +253,7 @@ impl<T: Report> ReportQueue<T> {
     pub fn clear(&mut self) -> usize {
         let n = self.items.len();
         self.items.clear();
+        self.clears += 1;
         n
     }
 }

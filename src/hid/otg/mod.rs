@@ -542,7 +542,7 @@ fn writer_loop<T: Report>(lane: Arc<Lane<T>>, mut devs: Vec<Box<dyn ReportIo>>, 
     let mut buf = Vec::with_capacity(8);
     let mut logged_error = vec![false; devs.len()];
     loop {
-        let r = {
+        let (r, clears) = {
             let mut g = lane.lock();
             loop {
                 if let Some(deadline) = sh.stopping() {
@@ -553,7 +553,7 @@ fn writer_loop<T: Report>(lane: Arc<Lane<T>>, mut devs: Vec<Box<dyn ReportIo>>, 
                 }
                 if let Some(r) = g.q.pop() {
                     g.busy = true;
-                    break r;
+                    break (r, g.q.clears);
                 }
                 g.busy = false;
                 lane.cv.notify_all();
@@ -564,9 +564,13 @@ fn writer_loop<T: Report>(lane: Arc<Lane<T>>, mut devs: Vec<Box<dyn ReportIo>>, 
                     .0;
             }
         };
+        // Put an unwritten report back in front, unless the queue was cleared meanwhile (a
+        // reset or ESHUTDOWN dropped it: it would go out ahead of the release).
         let give_back = |r: T| {
             let mut g = lane.lock();
-            g.q.unpop(r);
+            if g.q.clears == clears {
+                g.q.unpop(r);
+            }
             g.busy = false;
         };
         let dev = r.device();
