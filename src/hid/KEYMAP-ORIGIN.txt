@@ -1,0 +1,8 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-FileCopyrightText: 2018-2024 Maxim Devaev <mdevaev@gmail.com>
+SPDX-FileCopyrightText: 2026 Ahmet OZER
+
+keymap.csv is copied unchanged from kvmd (https://github.com/pikvm/kvmd, file keymap.csv,
+Copyright (C) 2018-2024 Maxim Devaev <mdevaev@gmail.com>), licensed GPL-3.0-or-later.
+unkvm is GPL-3.0-only (see LICENSE). build.rs reads the first four
+columns (web_name, evdev_name, mcu_code, usb_key; a ^ prefix on usb_key marks a modifier bit).

@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Ahmet OZER
+
+name: Feature request
+description: Suggest an improvement
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste passwords, keys or public IP addresses.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `unkvm --version`
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role and hardware it concerns
+      options:
+        - Primary
+        - Helper
+        - Web UI
+        - Not hardware specific
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and OS (if it concerns the web UI)
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?

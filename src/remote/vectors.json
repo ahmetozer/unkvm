@@ -1,0 +1,316 @@
+{
+  "comment": "Shared test vectors for the browser side of remote dial-in (docs/remote.md). Checked by src/remote/vectors.rs (the server's code) and web/src/lib/remote/wire.test.ts (the page's code), so both build the same bytes.",
+  "dials": [
+    {
+      "gate_key": "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw=",
+      "browser_fingerprint": "00:0D:1A:27:34:41:4E:5B:68:75:82:8F:9C:A9:B6:C3:D0:DD:EA:F7:04:11:1E:2B:38:45:52:5F:6C:79:86:93",
+      "t": 1765800000,
+      "browser_ufrag": "aB3/",
+      "tag_hex": "ef87aa02f843c4f81a4f8006bc9e13b9",
+      "server_ufrag": "uk1+AA0aJzRBTltodYKPnKm2w9Dd6vcEER4rOEVSX2x5hpM+693ff840+74eqAvhDxPgaT4AGvJ4TuQ"
+    },
+    {
+      "gate_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "browser_fingerprint": "ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff:ff",
+      "t": 5,
+      "browser_ufrag": "Zq+9xYwV0123456789abcdef",
+      "tag_hex": "c229412bd20ca524055cb9a5e8067d09",
+      "server_ufrag": "uk1+//////////////////////////////////////////8+00000005+wilBK9IMpSQFXLml6AZ9CQ"
+    }
+  ],
+  "answer": {
+    "mid": "0",
+    "server_ufrag_index": 0,
+    "dtls_fingerprint": "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89",
+    "candidates": [
+      {
+        "protocol": "udp",
+        "ip": "203.0.113.7",
+        "port": 61234,
+        "kind": "public"
+      },
+      {
+        "protocol": "udp",
+        "ip": "192.168.1.20",
+        "port": 8090,
+        "kind": "local"
+      },
+      {
+        "protocol": "udp",
+        "ip": "2001:db8::1",
+        "port": 8090,
+        "kind": "local"
+      },
+      {
+        "protocol": "tcp",
+        "ip": "192.168.1.20",
+        "port": 8090,
+        "kind": "local"
+      }
+    ],
+    "sdp": "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\na=ice-lite\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=ice-ufrag:uk1+AA0aJzRBTltodYKPnKm2w9Dd6vcEER4rOEVSX2x5hpM+693ff840+74eqAvhDxPgaT4AGvJ4TuQ\r\na=ice-pwd:uk1+AA0aJzRBTltodYKPnKm2w9Dd6vcEER4rOEVSX2x5hpM+693ff840+74eqAvhDxPgaT4AGvJ4TuQ\r\na=fingerprint:sha-256 AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89\r\na=setup:passive\r\na=sctp-port:5000\r\na=max-message-size:65536\r\na=candidate:1 1 udp 2130706431 203.0.113.7 61234 typ host\r\na=candidate:2 1 udp 2130706175 192.168.1.20 8090 typ host\r\na=candidate:3 1 udp 2130705919 2001:db8::1 8090 typ host\r\na=candidate:4 1 tcp 1526725887 192.168.1.20 8090 typ host tcptype passive\r\na=end-of-candidates\r\n"
+  },
+  "frames": [
+    {
+      "type": 2,
+      "flags": 1,
+      "id": 16909060,
+      "payload_hex": "616263",
+      "hex": "020101020304616263"
+    },
+    {
+      "type": 1,
+      "flags": 0,
+      "id": 4294967295,
+      "payload_hex": "",
+      "hex": "0100ffffffff"
+    }
+  ],
+  "mjpeg_chunks": [
+    {
+      "comment": "a picture in three chunks (max_message 20: 8 payload bytes each)",
+      "seq": 7,
+      "max_message": 20,
+      "message_hex": "030a11181f262d343b424950575e656c737a8188",
+      "chunks_hex": [
+        "070000000000030014000000030a11181f262d34",
+        "0700000001000300140000003b424950575e656c",
+        "070000000200030014000000737a8188"
+      ]
+    },
+    {
+      "comment": "a keepalive: one chunk; seq at the top of the range",
+      "seq": 4294967295,
+      "max_message": 16384,
+      "message_hex": "040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd",
+      "chunks_hex": [
+        "ffffffff0000010020000000040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dd"
+      ]
+    },
+    {
+      "comment": "exactly two full chunks",
+      "seq": 258,
+      "max_message": 40,
+      "message_hex": "050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f86",
+      "chunks_hex": [
+        "020100000000020038000000050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2",
+        "020100000100020038000000c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f86"
+      ]
+    }
+  ],
+  "mjpeg_reassembly": [
+    {
+      "name": "in order",
+      "chunks_hex": [
+        "01000000000004001e000000030a11181f262d34",
+        "01000000010004001e0000003b424950575e656c",
+        "01000000020004001e000000737a81888f969da4",
+        "01000000030004001e000000abb2b9c0c7ce"
+      ],
+      "out": [
+        {
+          "complete": 1,
+          "data_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ce"
+        }
+      ]
+    },
+    {
+      "name": "reversed, with a duplicate",
+      "chunks_hex": [
+        "01000000030004001e000000abb2b9c0c7ce",
+        "01000000030004001e000000abb2b9c0c7ce",
+        "01000000020004001e000000737a81888f969da4",
+        "01000000010004001e0000003b424950575e656c",
+        "01000000000004001e000000030a11181f262d34"
+      ],
+      "out": [
+        {
+          "complete": 1,
+          "data_hex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ce"
+        }
+      ]
+    },
+    {
+      "name": "interleaved: the newer completes first, the older is discarded, its late chunks ignored",
+      "chunks_hex": [
+        "01000000000004001e000000030a11181f262d34",
+        "020000000000030014000000080f161d242b3239",
+        "02000000010003001400000040474e555c636a71",
+        "020000000200030014000000787f868d",
+        "01000000010004001e0000003b424950575e656c",
+        "01000000020004001e000000737a81888f969da4",
+        "01000000030004001e000000abb2b9c0c7ce"
+      ],
+      "out": [
+        {
+          "discarded": 1
+        },
+        {
+          "complete": 2,
+          "data_hex": "080f161d242b323940474e555c636a71787f868d"
+        }
+      ]
+    },
+    {
+      "name": "a lost chunk: the next picture completes, the incomplete one is discarded",
+      "chunks_hex": [
+        "01000000000004001e000000030a11181f262d34",
+        "01000000010004001e0000003b424950575e656c",
+        "01000000030004001e000000abb2b9c0c7ce",
+        "0300000000000200090000000c131a21282f363d",
+        "03000000010002000900000044"
+      ],
+      "out": [
+        {
+          "discarded": 1
+        },
+        {
+          "complete": 3,
+          "data_hex": "0c131a21282f363d44"
+        }
+      ]
+    },
+    {
+      "name": "stale: a chunk of a completed picture again",
+      "chunks_hex": [
+        "020000000000030014000000080f161d242b3239",
+        "02000000010003001400000040474e555c636a71",
+        "020000000200030014000000787f868d",
+        "020000000000030014000000080f161d242b3239",
+        "01000000000004001e000000030a11181f262d34",
+        "01000000010004001e0000003b424950575e656c",
+        "01000000020004001e000000737a81888f969da4",
+        "01000000030004001e000000abb2b9c0c7ce"
+      ],
+      "out": [
+        {
+          "complete": 2,
+          "data_hex": "080f161d242b323940474e555c636a71787f868d"
+        }
+      ]
+    },
+    {
+      "name": "oversized total",
+      "chunks_hex": [
+        "0300000000000200010140000c131a21282f363d",
+        "0300000000000200090000000c131a21282f363d"
+      ],
+      "out": [
+        {
+          "discarded": 3
+        }
+      ]
+    },
+    {
+      "name": "index not below count",
+      "chunks_hex": [
+        "0300000002000200090000000c131a21282f363d"
+      ],
+      "out": [
+        {
+          "discarded": 3
+        }
+      ]
+    },
+    {
+      "name": "count 0",
+      "chunks_hex": [
+        "0300000000000000090000000c131a21282f363d"
+      ],
+      "out": [
+        {
+          "discarded": 3
+        }
+      ]
+    },
+    {
+      "name": "count over the limit",
+      "chunks_hex": [
+        "0300000000000104090000000c131a21282f363d"
+      ],
+      "out": [
+        {
+          "discarded": 3
+        }
+      ]
+    },
+    {
+      "name": "chunks of one picture disagree on the count",
+      "chunks_hex": [
+        "01000000000004001e000000030a11181f262d34",
+        "01000000010005001e0000003b424950575e656c",
+        "01000000020004001e000000737a81888f969da4"
+      ],
+      "out": [
+        {
+          "discarded": 1
+        }
+      ]
+    },
+    {
+      "name": "payload beyond total",
+      "chunks_hex": [
+        "010000000000040005000000030a11181f262d34"
+      ],
+      "out": [
+        {
+          "discarded": 1
+        }
+      ]
+    },
+    {
+      "name": "payload short of total",
+      "chunks_hex": [
+        "03000000000002000a0000000c131a21282f363d",
+        "03000000010002000a00000044"
+      ],
+      "out": [
+        {
+          "discarded": 3
+        }
+      ]
+    },
+    {
+      "name": "too short to be a chunk",
+      "chunks_hex": [
+        "010203"
+      ],
+      "out": []
+    },
+    {
+      "name": "four in progress at most: a fifth ends the oldest",
+      "chunks_hex": [
+        "0a000000000004001e000000030a11181f262d34",
+        "0b000000000004001e000000030a11181f262d34",
+        "0c000000000004001e000000030a11181f262d34",
+        "0d000000000004001e000000030a11181f262d34",
+        "0e000000000004001e000000030a11181f262d34"
+      ],
+      "out": [
+        {
+          "discarded": 10
+        }
+      ]
+    },
+    {
+      "name": "seq wraps",
+      "chunks_hex": [
+        "ffffffff00000200090000000c131a21282f363d",
+        "ffffffff010002000900000044",
+        "000000000000030014000000080f161d242b3239",
+        "00000000010003001400000040474e555c636a71",
+        "000000000200030014000000787f868d"
+      ],
+      "out": [
+        {
+          "complete": 4294967295,
+          "data_hex": "0c131a21282f363d44"
+        },
+        {
+          "complete": 0,
+          "data_hex": "080f161d242b323940474e555c636a71787f868d"
+        }
+      ]
+    }
+  ]
+}

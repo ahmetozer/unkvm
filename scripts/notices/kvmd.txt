@@ -1,0 +1,15 @@
+https://github.com/pikvm/kvmd . Copyright (C) 2018-2024 Maxim Devaev <mdevaev@gmail.com>.
+Licensed under the GNU General Public License, version 3 or (at your option) any later
+version (GPL-3.0-or-later); unkvm uses it under GPL-3.0, the licence of unkvm itself (full
+text in LICENSE, not repeated here).
+
+- src/hid/keymap.csv: kvmd's keymap.csv, copied unchanged (see src/hid/KEYMAP-ORIGIN.txt).
+  build.rs turns it into the key table compiled into the binary.
+- src/hid/mcu/proto.rs: the MCU HID wire protocol and CRC16, from kvmd
+  plugins/hid/_mcu/proto.py.
+- src/hid/mcu/mod.rs: queueing, retry, reset and timing behaviour of the MCU HID engine,
+  from kvmd plugins/hid/_mcu/__init__.py.
+- src/hid/mcu/spi.rs: the SPI link and its config names and defaults, from kvmd
+  plugins/hid/spi.py.
+- src/hid/mcu/transport.rs: the serial request/response exchange, from kvmd
+  plugins/hid/serial.py.

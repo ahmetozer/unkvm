@@ -1,0 +1,16 @@
+/target
+/web/dist/
+device-check-*.log
+
+# dot-folders are local only (e.g. .docs/), except these
+.*/
+!.cargo/
+!.github/
+
+*.log
+/config.toml
+*.pem
+*.key
+session-secret
+.env
+/crates/*/Cargo.lock

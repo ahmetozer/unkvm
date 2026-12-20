@@ -1,0 +1,27 @@
+# cargo-about configuration for THIRD-PARTY-NOTICES (see generate.py, `make notices`).
+# Release targets; default features (sw-encoder included). Build and dev dependencies are not
+# in the binary and are left out.
+targets = [
+    "aarch64-unknown-linux-musl",
+    "armv7-unknown-linux-musleabihf",
+    "x86_64-unknown-linux-musl",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# unkvm itself (publish = false) is not third-party code.
+private = { ignore = true }
+# Order matters: for "A OR B" crates the first accepted licence listed here is used.
+# Everything here is compatible with GPL-3.0-only.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "BSL-1.0",
+    "Unlicense",
+    "MIT-0",
+]

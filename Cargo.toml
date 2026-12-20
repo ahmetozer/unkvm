@@ -1,0 +1,106 @@
+[package]
+name = "unkvm"
+version = "0.1.0"
+edition = "2021"
+description = "Single-binary KVM-over-IP for Raspberry Pi"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+axum = { version = "0.7", features = ["ws"] }
+clap = { version = "4", features = ["derive"] }
+gpiocdev = "0.8.0"
+if-addrs = "0.16"
+libc = "0.2.191"
+mime_guess = "2"
+mio = { version = "1", features = ["os-poll", "net"] }
+# Software video encoder: VP8 from libvpx (pinned release, VP8 encoder only, built with its
+# own configure/make at -O3 with NEON/SSE2+, static). See crates/vpx-sys.
+vpx-sys = { path = "crates/vpx-sys", optional = true }
+# Opus audio encoder: libopus 1.6 (vendored C source, built with cmake like libjpeg-turbo;
+# NEON chosen at run time on armv7, always on aarch64). Static, no config files.
+opusic-sys = { version = "0.7", default-features = false, features = ["bundled"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = { version = "4.10.1", default-features = false }
+spidev = "0.7.1"
+# WebRTC. aws-lc-rs backend: every str0m 0.26 backend builds aws-lc anyway
+# (rust-crypto too, through dimpl/rcgen); this one adds no second stack.
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
+toml = "0.8"
+# MJPEG decoding: libjpeg-turbo 3.1 (vendored C source, built with cmake; NEON on armv7 and
+# aarch64, REQUIRE_SIMD makes the build fail without it). Needs cmake: see README "Build".
+turbojpeg-sys = "=1.2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# auth and TLS: aws-lc-rs is the only crypto provider (shared with str0m)
+argon2 = "0.6"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs", "x509-parser"] }
+x509-parser = { version = "0.18", default-features = false }
+time = { version = "0.3", default-features = false, features = ["std"] }
+aws-lc-rs = "1"
+rpassword = "7"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
+toml_edit = "0.22"
+tower-service = "0.3"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+
+[features]
+default = ["sw-encoder"]
+sw-encoder = ["dep:vpx-sys"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+# Reference decoder for the JPEG tests (not in the binary)
+zune-jpeg = "=0.5.16-rc3"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+
+# Default release build: optimised for speed (MJPEG decode on the Pi Zero 2 W is the hot spot).
+# `make ... OPT=size` uses release-small instead: about 30% smaller, slower decode.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Size build: opt-level "z" everywhere except the JPEG decoder, which stays at 3
+# (measured: no size cost, 5-25% faster decode than plain "z"). Output goes to
+# target/<triple>/release-small/.
+[profile.release-small]
+inherits = "release"
+opt-level = "z"
+
+# libjpeg-turbo (C, via cmake: opt-level 3 gives Release, "z" would give MinSizeRel) stays fast.
+[profile.release-small.package.turbojpeg-sys]
+opt-level = 3
+
+# Fast build for trial deploys to a device (`make device-armv7`, `make device-aarch64`):
+# same optimisation level and panic=abort as release, but no fat LTO and 16 codegen units,
+# so rebuilding after an edit only recompiles and links the unkvm crate in parallel
+# (about 1 min instead of 4). Not for shipping or benchmarking: use release for that.
+[profile.devrel]
+inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 16
+incremental = true
+
+[profile.devrel.package.turbojpeg-sys]
+opt-level = 3
+
+# str0m 0.26 with one change: the VP8 RTP packetiser writes a PictureID (RFC 7741). See
+# vendor/str0m/UNKVM-PATCH.md.
+[patch.crates-io]
+str0m = { path = "vendor/str0m" }

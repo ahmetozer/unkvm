@@ -1,0 +1,96 @@
+<!--
+  SPDX-License-Identifier: GPL-3.0-only
+  SPDX-FileCopyrightText: 2026 Ahmet OZER
+-->
+<script lang="ts">
+  // Capture mode: resolution and frame rate of the capture device, from the modes it offers.
+  // Applied at once by the server (the capture restarts, viewers stay connected).
+  import { parseCapture, captureSummary, modeForSize, rateOptions, shownMode, sizeKey, sizeOptions, type CaptureInfo, type CaptureMode } from '../lib/capturemode';
+
+  // Self-contained: loads the modes from GET /api/video/settings and switches with PUT, so it can
+  // be mounted in any panel. `initial` and `onNote` are for tests and for a host that shows notes.
+  import { onMount } from 'svelte';
+  import HelpTip from './HelpTip.svelte';
+  import { sizeShapeLabel } from '../lib/shape';
+  import { getSettings, putSettings, saveNote } from '../lib/bandwidth';
+
+  let { initial = null, onNote }: { initial?: CaptureInfo | null; onNote?: (n: string) => void } = $props();
+  // svelte-ignore state_referenced_locally
+  let loaded = $state<CaptureInfo | null>(initial);
+  let busy = $state(false);
+  let error = $state('');
+  const info = $derived(loaded);
+
+  onMount(async () => {
+    if (loaded) return;
+    try {
+      loaded = parseCapture(await getSettings());
+    } catch {
+      /* section stays hidden */
+    }
+  });
+
+  async function onPick(m: CaptureMode) {
+    error = '';
+    busy = true;
+    try {
+      const r = await putSettings({ capture: m });
+      loaded = parseCapture(r);
+      onNote?.(saveNote(r));
+    } catch (e) {
+      error = (e as Error).message;
+      try {
+        loaded = parseCapture(await getSettings());
+      } catch {
+        /* keep what is shown */
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  const shown = $derived(info ? shownMode(info) : { width: 0, height: 0, fps: 0 });
+  const key = $derived(sizeKey(shown.width, shown.height));
+  const sizes = $derived(info ? sizeOptions(info) : []);
+  const rates = $derived(info ? rateOptions(info) : []);
+
+  function pickSize(k: string) {
+    const m = info ? modeForSize(info, k, shown.fps) : null;
+    if (m) onPick(m);
+  }
+</script>
+
+{#if info && info.modes.length > 0}
+<div class="capture" role="group" aria-label="Capture mode">
+  <HelpTip label="Capture mode">
+    {#snippet head()}<span>Capture</span>{/snippet}
+    {#snippet value()}<b data-testid="capture-summary">{captureSummary(info)}</b>{/snippet}
+    <p>The shape in brackets is the frame's. The dongle stretches the screen to fill it, so a 4:3 mode squeezes a 16:9 screen; Picture shape below can undo that in the page.</p>
+    <p>Smaller or slower capture means less bandwidth and less work for the device, in both video modes.</p>
+  </HelpTip>
+  <label class="row">
+    <span>Resolution</span>
+    <select value={key} disabled={busy} onchange={(e) => pickSize(e.currentTarget.value)}>
+      {#each sizes as s}<option value={sizeKey(s.width, s.height)}>{sizeShapeLabel(s)}</option>{/each}
+    </select>
+  </label>
+  <label class="row">
+    <span>Frame rate</span>
+    <select value={shown.fps} disabled={busy} onchange={(e) => onPick({ width: shown.width, height: shown.height, fps: Number(e.currentTarget.value) })}>
+      {#each rates as f}<option value={f}>{f} fps</option>{/each}
+    </select>
+  </label>
+  {#if busy}<p class="why" role="status">Switching the capture...</p>{/if}
+  {#if error}<p class="err" role="alert">{error}</p>{:else if info.error}<p class="why">Last change failed: {info.error}</p>{/if}
+</div>
+{/if}
+
+<style>
+  .capture { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
+  .row span { color: var(--muted); }
+  select { min-height: 44px; min-width: 9em; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
+  select:disabled { opacity: 0.6; }
+  .why { margin: 0; color: var(--muted); font-size: 0.8rem; }
+  .err { margin: 0; color: var(--danger); }
+</style>

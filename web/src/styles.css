@@ -1,0 +1,56 @@
+/* System fonts only: nothing is fetched from outside. */
+:root {
+  --bg: #0e1013;
+  --panel: #171a1f;
+  --panel-2: #1f232a;
+  --line: #2a2f37;
+  --text: #e8eaed;
+  --muted: #8d95a1;
+  --accent: #5b9dff;
+  --accent-text: #08111f;
+  --danger: #ff6b6b;
+  --ok: #4cc38a;
+  --warn: #e8b84a;
+  --shadow: 0 8px 30px rgb(0 0 0 / 0.45);
+  --sat: env(safe-area-inset-top, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --ui: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f5f7;
+    --panel: #ffffff;
+    --panel-2: #eceef2;
+    --line: #d9dce2;
+    --text: #15181d;
+    --muted: #626a76;
+    --accent: #1f6feb;
+    --accent-text: #ffffff;
+    --danger: #c9302c;
+    --ok: #1a8f5a;
+    --warn: #a56f00;
+    --shadow: 0 8px 30px rgb(20 30 50 / 0.18);
+    color-scheme: light;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+/* No pinch or double-tap zoom of the page (Safari ignores user-scalable=no). Scrolling stays; the screen sets none itself. */
+html, body, #app { touch-action: pan-x pan-y; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.45 var(--ui);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

@@ -1,0 +1,7 @@
+# 32-bit build: Rust's armv7 target assumes no NEON, no VFPv4 and no hardware divide.
+# Cortex-A7 code has all three (MJPEG decode on a Zero 2 W: 54 -> 37 ms per 720p frame)
+# and runs on every Pi with an ARMv7 or ARMv8 core: Pi 2, 3, 4, 5, Zero 2 W, CM3, CM4.
+# It does not run on ARMv7 cores without them (Cortex-A8, A9). See docs/cross-build.md.
+# A RUSTFLAGS environment variable replaces this setting.
+[target.armv7-unknown-linux-musleabihf]
+rustflags = ["-C", "target-cpu=cortex-a7"]

@@ -1,0 +1,15 @@
+[package]
+name = "vpx-sys"
+version = "0.1.0"
+edition = "2021"
+description = "Static libvpx (VP8 encoder only) built from a pinned release, with a C shim"
+# The shim and this crate: GPL-3.0-only like unkvm. libvpx itself: BSD-3-Clause + VP8 patent grant.
+license = "GPL-3.0-only"
+publish = false
+build = "build.rs"
+links = "vpx"
+
+[dependencies]
+
+[build-dependencies]
+cc = "1"

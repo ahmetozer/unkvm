@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Ahmet OZER
+
+name: ci
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: 0.15.2
+  NODE_VERSION: "24"
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Type check and unit tests
+        run: make web-check
+      - name: Build web/dist
+        run: make web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  rust:
+    needs: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      # cmake: libjpeg-turbo and libopus. nasm: x86 SIMD of libjpeg-turbo and libvpx. make and
+      # perl (libvpx's configure) are on the runner image.
+      - name: Install cmake and nasm
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake nasm
+      # libvpx (VP8 software encoder) is built from a pinned, checksummed release tarball.
+      - name: Fetch libvpx source
+        run: scripts/fetch-libvpx.sh
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format and clippy
+        run: make lint
+      # Some timing-sensitive tests can fail on a loaded shared runner; there is no skip list,
+      # so one retry is allowed.
+      - name: Tests
+        run: make test || make test
+
+  cross:
+    needs: web
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-unknown-linux-musl
+          - armv7-unknown-linux-musleabihf
+          - x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      # cmake: libjpeg-turbo and libopus. nasm: x86 SIMD of libjpeg-turbo and libvpx. make and
+      # perl (libvpx's configure) are on the runner image.
+      - name: Install cmake and nasm
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake nasm
+      # libvpx (VP8 software encoder) is built from a pinned, checksummed release tarball.
+      - name: Fetch libvpx source
+        run: scripts/fetch-libvpx.sh
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
+      - name: Build (static, release)
+        run: cargo zigbuild --release --target ${{ matrix.target }}
+      - name: Check static
+        run: |
+          bin=target/${{ matrix.target }}/release/unkvm
+          ls -l "$bin"
+          file "$bin" | tee /dev/stderr | grep -q 'statically linked'

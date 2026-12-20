@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Ahmet OZER
+
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste passwords, link keys, TLS keys or public IP addresses. For security
+        problems use the private reporting described in SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `unkvm --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Role and hardware
+      options:
+        - Primary (captures video, serves the page)
+        - Helper (USB gadget)
+        - Single device (primary with local HID)
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Board, capture device and target
+      description: For example "Raspberry Pi 4 with a USB HDMI dongle"
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and OS
+      description: For example "Firefox 130 on Linux"
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and `unkvm doctor` output
+      description: Remove secrets and public addresses first.
+      render: text

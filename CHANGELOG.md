@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - unreleased
+
+First public version.
+
+### Added
+
+- Video: capture from a USB HDMI dongle (UVC, MJPEG or YUYV), an HDMI-CSI bridge (TC358743) or a
+  test pattern; WebRTC delivery with bitrate control and presets; encoder order hardware H.264
+  (V4L2 M2M), software VP8 (libvpx), MJPEG passthrough ("Lowest latency"); hardware or software
+  MJPEG decoding, both choosable live in the settings panel (video encoder: Auto, Hardware
+  H.264, Software VP8).
+- Input: keyboard and mouse through the USB gadget (configfs), or PiKVM-compatible HID
+  microcontrollers over SPI or serial; absolute and relative pointer, touch, on-screen keys,
+  keep-awake, HID reset line.
+- Primary and helper roles connected by the link; the helper provides USB keyboard, mouse,
+  sound card and webcam to the target.
+- Sound from the target to the browser (Opus), viewer microphone and camera to the target.
+- Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.
+- Web UI embedded in the binary: first-run password setup, login, settings panel, installable app.
+- HTTPS with a generated certificate or a local CA (`unkvm tls`).
+- `unkvm install` (systemd or OpenRC), `doctor`, `config`, `passwd`, `video-formats`, `hid-probe`,
+  `video-dump`, `licenses`.
+- Read-only root filesystem support.
+- Static musl builds for aarch64, armv7 and x86_64; release workflow with `SHA256SUMS`.
