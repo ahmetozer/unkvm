@@ -213,7 +213,7 @@ async fn next_stats(ws: &mut Ws) -> serde_json::Value {
 }
 
 async fn ack(ws: &mut Ws, seq: u32) {
-    ws.send(WsMsg::Text(json!({ "ack": seq }).to_string()))
+    ws.send(WsMsg::Text(json!({ "ack": seq }).to_string().into()))
         .await
         .unwrap();
 }
@@ -399,7 +399,7 @@ async fn only_mjpeg_viewers_means_no_encoding_and_both_kinds_work_together() {
 async fn fps_cap_is_applied() {
     let s = start(true).await;
     let mut ws = s.connect().await;
-    ws.send(WsMsg::Text(json!({ "max_fps": 5 }).to_string()))
+    ws.send(WsMsg::Text(json!({ "max_fps": 5 }).to_string().into()))
         .await
         .unwrap();
     // The first picture may already be on its way.
@@ -502,7 +502,7 @@ async fn next_picture(ws: &mut Ws, wait: Duration) -> Option<(Header, Vec<u8>)> 
 }
 
 async fn say(ws: &mut Ws, v: serde_json::Value) {
-    ws.send(WsMsg::Text(v.to_string())).await.unwrap();
+    ws.send(WsMsg::Text(v.to_string().into())).await.unwrap();
 }
 
 #[tokio::test]

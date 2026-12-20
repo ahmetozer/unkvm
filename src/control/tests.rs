@@ -172,7 +172,7 @@ async fn recv_type(ws: &mut Ws, ty: &str) -> Value {
 }
 
 async fn send_msg(ws: &mut Ws, m: &ClientMsg) {
-    ws.send(WsMsg::Binary(encode(m))).await.unwrap();
+    ws.send(WsMsg::Binary(encode(m).into())).await.unwrap();
 }
 
 async fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
@@ -288,7 +288,7 @@ async fn malformed_messages_are_ignored_and_the_socket_stays_open() {
         vec![3, 1],
         vec![2, 9, 1],
     ] {
-        ws.send(WsMsg::Binary(bad)).await.unwrap();
+        ws.send(WsMsg::Binary(bad.into())).await.unwrap();
     }
     ws.send(WsMsg::Text("{\"hello\":1}".into())).await.unwrap();
     let a = key("KeyB");
@@ -673,7 +673,7 @@ async fn web_ui_encoded_bytes_reach_the_backend() {
         vec![1, id("AltLeft"), 1], // still held when the tab closes
     ];
     for m in raw {
-        ws.send(WsMsg::Binary(m)).await.unwrap();
+        ws.send(WsMsg::Binary(m.into())).await.unwrap();
     }
     wait_for("events", || hid.events().len() >= 14).await;
     let ev = hid.events();
