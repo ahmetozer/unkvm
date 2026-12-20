@@ -63,7 +63,7 @@ zune-jpeg = "=0.5.17"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 # Default release build: optimised for speed (MJPEG decode on the Pi Zero 2 W is the hot spot).
