@@ -595,7 +595,7 @@ pub fn routes(cam: Option<Camera>) -> axum::Router {
         .route(
             "/api/camera/stream",
             get(
-                move |peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+                move |crate::web::Peer(peer): crate::web::Peer,
                       session: crate::auth::Session,
                       ws: axum::extract::ws::WebSocketUpgrade| {
                     let c = cam.clone();

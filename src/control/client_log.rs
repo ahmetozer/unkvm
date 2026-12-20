@@ -6,8 +6,8 @@
 //! device log names it. Behind the login like every `/api/*` route. Rate-limited and
 //! truncated: it is a diagnostic channel, not storage.
 
+use crate::web::Peer;
 use axum::{
-    extract::ConnectInfo,
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -89,7 +89,7 @@ fn admit(now: Instant) -> Option<u32> {
 }
 
 pub async fn post(
-    peer: Option<ConnectInfo<SocketAddr>>,
+    Peer(peer): Peer,
     headers: HeaderMap,
     _session: crate::auth::Session,
     Json(e): Json<Entry>,
@@ -97,7 +97,7 @@ pub async fn post(
     let Some(dropped) = admit(Instant::now()) else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    let peer = peer.map_or_else(|| "?".into(), |ConnectInfo(a)| a.to_string());
+    let peer = peer.map_or_else(|| "?".into(), |a| a.to_string());
     let ua = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())

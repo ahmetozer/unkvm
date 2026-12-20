@@ -167,15 +167,15 @@ impl CameraIo for WsIo {
         loop {
             match self.sock.recv().await {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return None,
-                Some(Ok(Message::Text(t))) => return Some(In::Text(t)),
-                Some(Ok(Message::Binary(b))) => return Some(In::Frame(Bytes::from(b))),
+                Some(Ok(Message::Text(t))) => return Some(In::Text(t.as_str().to_owned())),
+                Some(Ok(Message::Binary(b))) => return Some(In::Frame(b)),
                 Some(Ok(_)) => {}
             }
         }
     }
     async fn send_text(&mut self, text: String) -> bool {
         matches!(
-            tokio::time::timeout(SEND_TIMEOUT, self.sock.send(Message::Text(text))).await,
+            tokio::time::timeout(SEND_TIMEOUT, self.sock.send(Message::Text(text.into()))).await,
             Ok(Ok(()))
         )
     }
@@ -184,7 +184,7 @@ impl CameraIo for WsIo {
 /// `GET /api/camera/stream`.
 pub fn route(
     cam: Option<Camera>,
-    peer: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    peer: Option<std::net::SocketAddr>,
     session: crate::auth::Session,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -196,7 +196,7 @@ pub fn route(
         )
             .into_response();
     };
-    let who = peer.map_or_else(|| "?".into(), |p| format!("page {}", p.0));
+    let who = peer.map_or_else(|| "?".into(), |p| format!("page {p}"));
     ws.max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |sock| serve(cam, WsIo { sock }, session, who))

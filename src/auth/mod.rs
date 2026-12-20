@@ -55,7 +55,6 @@ pub use session::Session;
 
 use crate::config;
 use axum::{
-    async_trait,
     extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Request, State},
     http::{header, request::Parts, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
@@ -233,7 +232,6 @@ pub fn protect(app: Router, auth: Auth) -> Router {
         .layer(middleware::from_fn_with_state(auth, guard))
 }
 
-#[async_trait]
 impl<S: Send + Sync> FromRequestParts<S> for Session {
     type Rejection = Response;
 

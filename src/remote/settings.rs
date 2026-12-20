@@ -12,13 +12,12 @@
 use super::service::{CloseTunnelAfter, ViaTunnel};
 use super::{Remote, Unavailable};
 use crate::nat::Mode;
-use axum::extract::{ConnectInfo, Extension, State};
+use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -234,7 +233,7 @@ struct Patch {
 pub async fn put_settings(
     State(r): State<Arc<Remote>>,
     _: crate::auth::Session,
-    peer: Option<ConnectInfo<SocketAddr>>,
+    crate::web::Peer(peer): crate::web::Peer,
     via: Option<Extension<ViaTunnel>>,
     body: axum::body::Bytes,
 ) -> Response {
@@ -257,9 +256,9 @@ pub async fn put_settings(
     }
     let tunnel = via.map(|Extension(ViaTunnel(id))| id);
     let who = match (tunnel, peer) {
-        (Some(id), Some(ConnectInfo(a))) => format!("through tunnel {id} from {}", a.ip()),
+        (Some(id), Some(a)) => format!("through tunnel {id} from {}", a.ip()),
         (Some(id), None) => format!("through tunnel {id}"),
-        (None, Some(ConnectInfo(a))) => format!("directly from {}", a.ip()),
+        (None, Some(a)) => format!("directly from {}", a.ip()),
         (None, None) => "directly".into(),
     };
     let _one = r.store.put.lock().await;

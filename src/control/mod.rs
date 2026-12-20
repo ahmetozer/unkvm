@@ -39,10 +39,11 @@ mod tests;
 use crate::auth::Session;
 use crate::config;
 use crate::hid::{HidBackend, HidEvent, Key, MouseButton};
+use crate::web::Peer;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, DefaultBodyLimit, Query, State,
+        DefaultBodyLimit, Query, State,
     },
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -300,13 +301,11 @@ async fn keymap() -> Json<Value> {
 
 async fn control_ws(
     State(ctrl): State<Control>,
-    peer: Option<ConnectInfo<SocketAddr>>,
+    Peer(peer): Peer,
     session: Session,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let peer = peer
-        .map(|ConnectInfo(a)| a.to_string())
-        .unwrap_or_else(|| "?".into());
+    let peer = peer.map(|a| a.to_string()).unwrap_or_else(|| "?".into());
     ws.max_message_size(4096)
         .max_frame_size(4096)
         .on_upgrade(move |sock| serve(ctrl, session, Ws(sock), peer))
@@ -417,12 +416,12 @@ impl Transport for Ws {
     async fn recv(&mut self) -> Incoming {
         match self.0.recv().await {
             None | Some(Err(_)) | Some(Ok(Message::Close(_))) => Incoming::Closed,
-            Some(Ok(Message::Binary(b))) => Incoming::Binary(b),
+            Some(Ok(Message::Binary(b))) => Incoming::Binary(b.into()),
             Some(Ok(_)) => Incoming::Other,
         }
     }
     async fn send_text(&mut self, text: String) -> bool {
-        matches!(self.0.send(Message::Text(text)).await, Ok(()))
+        matches!(self.0.send(Message::Text(text.into())).await, Ok(()))
     }
 }
 

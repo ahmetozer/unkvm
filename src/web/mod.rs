@@ -14,8 +14,8 @@ pub mod video;
 use crate::{auth, config::Config};
 use axum::{
     body::Body,
-    extract::{Path, Request, State},
-    http::{header, HeaderValue, StatusCode},
+    extract::{ConnectInfo, FromRequestParts, Path, Request, State},
+    http::{header, request::Parts, HeaderValue, StatusCode},
     response::{IntoResponse, Redirect, Response},
     routing::get,
     Json, Router,
@@ -23,6 +23,20 @@ use axum::{
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+
+/// The client's address when the connection carries one (`ConnectInfo`, set by the TCP and
+/// TLS listeners and the remote tunnel), else `None`. axum 0.8 no longer extracts
+/// `Option<ConnectInfo<_>>`.
+pub struct Peer(pub Option<SocketAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Peer {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let info = ConnectInfo::<SocketAddr>::from_request_parts(parts, state).await;
+        Ok(Peer(info.ok().map(|ConnectInfo(a)| a)))
+    }
+}
 
 const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
 media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; \
@@ -280,7 +294,7 @@ pub fn router_with(state: &AppState) -> Router {
         .route("/", get(index))
         // The app shell shows the login and first-run forms itself, by path.
         .route("/login", get(index))
-        .route("/*path", get(asset));
+        .route("/{*path}", get(asset));
     if let Some(w) = &state.webrtc {
         r = r.merge(crate::webrtc::routes(w.clone()));
     }

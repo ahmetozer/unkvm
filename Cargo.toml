@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 bytes = "1"
-axum = { version = "0.7", features = ["ws"] }
+axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
 gpiocdev = "0.8.0"
 if-addrs = "0.16"

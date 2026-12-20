@@ -30,7 +30,7 @@ use crate::video::{now_us, Availability, JpegFrame, JpegSubscription, JpegTap, P
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, State,
+        State,
     },
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -41,7 +41,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -343,13 +342,11 @@ pub fn admit(
 
 pub async fn route(
     State(st): State<AppState>,
-    peer: Option<ConnectInfo<SocketAddr>>,
+    super::Peer(peer): super::Peer,
     session: crate::auth::Session,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let peer = peer
-        .map(|ConnectInfo(a)| a.to_string())
-        .unwrap_or_else(|| "?".into());
+    let peer = peer.map(|a| a.to_string()).unwrap_or_else(|| "?".into());
     let (slot, sub) = match admit(&Source::of(&st), &peer, TRANSPORT_WS) {
         Ok(x) => x,
         Err(r) => return error(r.status, r.error),
@@ -409,21 +406,21 @@ impl ViewerIo for WsIo {
         loop {
             match self.sock.recv().await {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return None,
-                Some(Ok(Message::Text(t))) => return Some(t),
+                Some(Ok(Message::Text(t))) => return Some(t.as_str().to_owned()),
                 Some(Ok(_)) => {}
             }
         }
     }
     async fn send_text(&mut self, text: String) -> bool {
         matches!(
-            tokio::time::timeout(SEND_TIMEOUT, self.sock.send(Message::Text(text))).await,
+            tokio::time::timeout(SEND_TIMEOUT, self.sock.send(Message::Text(text.into()))).await,
             Ok(Ok(()))
         )
     }
     async fn send_message(&mut self, _seq: u32, mut head: Vec<u8>, jpeg: Bytes) -> bool {
         head.extend_from_slice(&jpeg);
         matches!(
-            tokio::time::timeout(SEND_TIMEOUT, self.sock.send(Message::Binary(head))).await,
+            tokio::time::timeout(SEND_TIMEOUT, self.sock.send(Message::Binary(head.into()))).await,
             Ok(Ok(()))
         )
     }

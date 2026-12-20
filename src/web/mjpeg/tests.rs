@@ -13,6 +13,7 @@ use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::Request;
 use futures_util::{SinkExt, StreamExt};
+use std::net::SocketAddr;
 use std::sync::atomic::AtomicUsize;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as WsMsg};
 use tower::ServiceExt;

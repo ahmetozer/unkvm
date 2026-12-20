@@ -502,11 +502,11 @@ async fn watch_login(rtc: WebRtc, login: Session, id: String) {
 pub fn routes(rtc: WebRtc) -> Router {
     Router::new()
         .route("/api/webrtc/offer", post(offer))
-        .route("/api/webrtc/session/:id", delete(close))
-        .route("/api/webrtc/session/:id/playing", post(playing))
-        .route("/api/webrtc/session/:id/keyframe", post(keyframe))
-        .route("/api/webrtc/session/:id/audio", post(audio))
-        .route("/api/webrtc/session/:id/mic", post(mic))
+        .route("/api/webrtc/session/{id}", delete(close))
+        .route("/api/webrtc/session/{id}/playing", post(playing))
+        .route("/api/webrtc/session/{id}/keyframe", post(keyframe))
+        .route("/api/webrtc/session/{id}/audio", post(audio))
+        .route("/api/webrtc/session/{id}/mic", post(mic))
         .with_state(rtc)
 }
 
