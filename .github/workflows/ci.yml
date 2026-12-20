@@ -28,7 +28,7 @@ jobs:
         run: make web-check
       - name: Build web/dist
         run: make web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-dist
           path: web/dist

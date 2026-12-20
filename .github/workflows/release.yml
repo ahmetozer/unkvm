@@ -28,7 +28,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: make web-check
       - run: make web
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: web-dist
           path: web/dist
@@ -76,7 +76,7 @@ jobs:
           mkdir out
           cp "target/${{ matrix.target }}/release/unkvm" "out/unkvm-${version}-${{ matrix.target }}"
           file "out/unkvm-${version}-${{ matrix.target }}" | grep -q 'statically linked'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.target }}
           path: out/*
