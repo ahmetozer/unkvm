@@ -18,5 +18,6 @@
     "src/**/*.svelte",
     "build/**/*.ts",
     "vite.config.ts"
-  ]
+  ],
+  "contentMappers": [{ "package": "@sveltejs/ts-content-mapper" }]
 }
