@@ -36,7 +36,7 @@ intrinsics and assembly, run-time detected), x86_64 SSE2 to AVX2 (run-time detec
   and put on `PATH` (the Makefile defaults to `ZIG_DIR=~/toolchains/zig`).
 - `cargo install cargo-zigbuild --locked` (run inside the repo so the pinned
   toolchain is used).
-- Node.js 24 and npm 11 (`web/dist` is embedded in the binary and not committed; the make
+- Node.js 26 and npm 11 (`web/dist` is embedded in the binary and not committed; the make
   targets run `make web` when it is missing).
 - The rust targets come from `rust-toolchain.toml` (rustup installs them on first use).
 - Optional: `qemu-arm` (Debian `qemu-user`) for the smoke run; `file` for the report.

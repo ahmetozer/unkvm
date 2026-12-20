@@ -14,7 +14,7 @@ env:
   # `sw-encoder` (VP8 from libvpx; there is no H.264 software encoder).
   RELEASE_CARGO_FLAGS: ""
   ZIG_VERSION: 0.15.2
-  NODE_VERSION: "24"
+  NODE_VERSION: "26"
 
 jobs:
   web:

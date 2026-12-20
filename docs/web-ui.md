@@ -2,7 +2,7 @@
 
 Source in `web/` (TypeScript, Svelte 5, Vite). The built files in `web/dist` are
 **not tracked** (git-ignored); they are embedded into the binary by `rust-embed`, and
-`build.rs` fails with a hint when they are missing. `make web` builds them (Node 24 and
+`build.rs` fails with a hint when they are missing. `make web` builds them (Node 26 and
 npm 11 are what CI uses) and the `make` build, test and lint targets do it when `web/dist`
 is missing; after changing anything in `web/src`, run `make web` again. `make web-check`
 runs the type check and unit tests.

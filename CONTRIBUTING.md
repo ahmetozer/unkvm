@@ -10,7 +10,7 @@ See the README for build requirements. The checks CI runs:
 ```sh
 make lint            # cargo fmt --check, cargo clippy -D warnings
 make test            # all Rust tests
-make web-check       # web UI type check and unit tests (Node 24, npm 11)
+make web-check       # web UI type check and unit tests (Node 26, npm 11)
 make cross-check     # static aarch64 and armv7 builds (needs zig and cargo-zigbuild)
 make notices-check   # THIRD-PARTY-NOTICES is up to date (run `make notices` after changing dependencies)
 ```

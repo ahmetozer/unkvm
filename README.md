@@ -90,7 +90,7 @@ Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 ## Building from source
 
 Builds normally happen in CI. Locally you need the Rust toolchain from `rust-toolchain.toml`,
-Node.js 24 with npm 11 (web UI), zig and `cargo-zigbuild` (cross builds), cmake, perl, make, nasm
+Node.js 26 with npm 11 (web UI), zig and `cargo-zigbuild` (cross builds), cmake, perl, make, nasm
 (x86_64 only), and network access or a pre-fetched libvpx tarball (`scripts/fetch-libvpx.sh`).
 
 ```sh
