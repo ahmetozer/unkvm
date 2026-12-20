@@ -61,7 +61,7 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: ${{ matrix.target }}
-      - uses: mlugg/setup-zig@v1
+      - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
       - uses: Swatinem/rust-cache@v2
