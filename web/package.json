@@ -16,7 +16,7 @@
     "@types/node": "^22.20.8",
     "svelte": "^5.60.2",
     "svelte-check": "^4.8.0",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
   }
