@@ -59,7 +59,7 @@ sw-encoder = ["dep:vpx-sys"]
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 # Reference decoder for the JPEG tests (not in the binary)
-zune-jpeg = "=0.5.16-rc3"
+zune-jpeg = "=0.5.17"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
