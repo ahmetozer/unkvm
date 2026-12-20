@@ -60,8 +60,19 @@ jobs:
         run: make lint
       # Some timing-sensitive tests can fail on a loaded shared runner; there is no skip list,
       # so one retry is allowed.
+      # On a second failure the failing tests' output becomes an annotation, so it can be read
+      # without access to the job log.
       - name: Tests
-        run: make test || make test
+        run: |
+          set -o pipefail
+          make test 2>&1 | tee test.log || make test 2>&1 | tee test.log || {
+            out=$(awk '/^failures:$/ { n++ } n == 1' test.log)
+            [ -n "$out" ] || out=$(tail -n 40 test.log)
+            printf '%s' "$out" | head -c 3500 \
+              | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g;s/^/::error title=cargo test failures::/'
+            echo
+            exit 1
+          }
 
   cross:
     needs: web
