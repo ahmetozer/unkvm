@@ -87,13 +87,6 @@ section with its defaults; [docs/config.md](docs/config.md) is the reference.
 
 Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
-## Codecs and patents
-
-Release binaries contain no H.264 software encoder. H.264 is used only when the device's own
-hardware encoder provides it; otherwise the software encoder is VP8 from libvpx (BSD-licensed,
-royalty-free patent grant). OpenH264 is not used. MJPEG passthrough sends the capture device's JPEG
-frames unchanged. Background: [docs/vp8-design.md](docs/vp8-design.md).
-
 ## Building from source
 
 Builds normally happen in CI. Locally you need the Rust toolchain from `rust-toolchain.toml`,
