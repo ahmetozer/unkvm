@@ -254,8 +254,9 @@ export async function upload(
         restart = true;
         continue;
       }
-      // Somebody else moved the upload on: continue from where it is.
-      if (r.status === 409 && r.code === 'offset') {
+      // Somebody else moved the upload on, or the device still closes the one that broke off
+      // (a dropped connection or USB helper link): continue from where it is.
+      if (r.status === 409 && (r.code === 'offset' || r.code === 'busy')) {
         if (++drops > MAX_RETRIES) return show({ phase: 'failed', message: r.error });
         await wait(drops);
         continue;

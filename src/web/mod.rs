@@ -92,6 +92,8 @@ pub struct AppState {
     pub camera: Option<crate::camera::Camera>,
     /// Virtual media (`/api/media`); `None` answers "not configured".
     pub media: Option<crate::media::Media>,
+    /// Set when the drive is the helper's: `/api/media` goes over the link instead.
+    pub media_forward: Option<std::sync::Arc<crate::link::media::Forward>>,
 }
 
 impl AppState {
@@ -194,6 +196,7 @@ impl AppState {
             mic,
             camera: None,
             media: None,
+            media_forward: None,
         })
     }
 }
@@ -310,11 +313,14 @@ pub fn router_with(state: &AppState) -> Router {
     if let Some(l) = &state.link {
         r = r.merge(crate::link::primary::routes(l.clone()));
     }
+    r = match &state.media_forward {
+        Some(f) => r.merge(crate::link::media::routes(f.clone())),
+        None => r.merge(crate::media::routes(state.media.clone())),
+    };
     r.merge(ca_routes(state))
         .merge(crate::audio::routes(state.audio.clone()))
         .merge(crate::mic::routes(state.mic.clone()))
         .merge(crate::camera::routes(state.camera.clone()))
-        .merge(crate::media::routes(state.media.clone()))
         .merge(video::routes(state.clone()))
 }
 

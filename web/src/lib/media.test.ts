@@ -107,6 +107,17 @@ describe('upload', () => {
     ]);
     expect(views.some((x) => x.phase === 'retrying')).toBe(true);
   });
+  it('waits while the device still closes the upload that broke off, then continues', async () => {
+    const d = fakeDevice([40, { kind: 'refused', status: 409, code: 'busy', error: 'an upload of a.iso is already running' }, 'all']);
+    const v = await go(d);
+    expect(v.phase).toBe('done');
+    expect(d.calls.map((c) => [c.offset, c.len])).toEqual([
+      [0, 100],
+      [40, 60],
+      [40, 60],
+    ]);
+    expect(d.sleeps.length).toBe(2);
+  });
   it('resumes an upload of the same file an earlier page left', async () => {
     const d = fakeDevice([], 60, { total: 100, fingerprint: FP });
     expect((await go(d)).phase).toBe('done');

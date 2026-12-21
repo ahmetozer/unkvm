@@ -5,8 +5,9 @@
 //! the target as a CD-ROM or a removable disk (docs/virtual-media.md). The web UI lists the
 //! images, inserts and ejects one, uploads (resumable) and deletes them.
 //!
-//! Only where the gadget is local: a single host, or the helper itself. A primary whose
-//! keyboard and pointer come from a helper reports "unavailable" (no link streaming yet).
+//! The drive is where the gadget is: a single host, or the helper. A primary whose keyboard and
+//! pointer come from a helper sends these requests over the link to the helper, which runs them
+//! through these same routes (`link::media`).
 //!
 //! Routes (login required like every `/api/*` route, CSRF-checked like every non-GET):
 //!
@@ -25,7 +26,7 @@
 pub mod lun;
 pub mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::auth::{err, Session};
 use axum::{
@@ -245,9 +246,7 @@ impl Media {
             ),
             (Some(Ok(_)), None) if hid_remote => Self::off(
                 "remote",
-                "the USB gadget is the helper's: virtual media works only where the gadget is \
-                 (open the helper's web page, with server.listen set there); over the link it is \
-                 not supported yet",
+                "the USB gadget is the helper's, and no helper can connect (link.accept = false)",
             ),
             (Some(Ok(_)), None) if !gadget => Self::off(
                 "no_gadget",
@@ -275,7 +274,11 @@ impl Media {
     fn get(&self) -> Result<&Ready, Response> {
         match &*self.0 {
             Ok(r) => Ok(r),
-            Err(o) => Err(err(StatusCode::SERVICE_UNAVAILABLE, &o.reason)),
+            Err(o) => Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": o.reason, "code": o.code })),
+            )
+                .into_response()),
         }
     }
 
@@ -784,9 +787,10 @@ async fn upload(
     }
     // One upload per name; the writer thread holds the name until it is done.
     if !lock(&r.uploads).insert(name.clone()) {
-        return err(
-            StatusCode::CONFLICT,
+        return conflict(
+            "busy",
             &format!("an upload of {name} is already running"),
+            None,
         );
     }
     let guard = UploadGuard {

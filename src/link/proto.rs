@@ -39,6 +39,9 @@ pub enum LinkMsg {
 pub const FEATURE_HID_RESET: &str = "hid_reset";
 /// In the helper's hello `features`: it runs keep-awake as `keep_awake` says.
 pub const FEATURE_KEEP_AWAKE: &str = "keep_awake";
+/// In the helper's hello `features`: it serves virtual media requests on channel 5
+/// (`link::media`; its own `[media]` may still be off, which its answers say).
+pub const FEATURE_MEDIA: &str = "media";
 
 /// `hid_reset_result`: `ok` with what was done in `message`, or the failure's `code` (as in
 /// `POST /api/hid/reset`) and `message`.

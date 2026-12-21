@@ -45,7 +45,7 @@ fn names_are_plain_and_end_in_iso_or_img() {
 // ---- the LUN (a fake configfs) ----
 
 /// A LUN directory with the kernel's attributes as plain files.
-fn fake_lun(dir: &Path, forced_eject: bool) -> PathBuf {
+pub(crate) fn fake_lun(dir: &Path, forced_eject: bool) -> PathBuf {
     let lun = dir.join("lun.0");
     std::fs::create_dir_all(&lun).unwrap();
     for (a, v) in [
@@ -69,7 +69,7 @@ fn fake_lun(dir: &Path, forced_eject: bool) -> PathBuf {
 /// `file` closes it; `forced_eject` closes it. A `/proc/self/fd/N` written to `file` is opened
 /// as the kernel does (in the writer's process) and shown as the real path, as `d_path` does;
 /// `log` gets every value written to `file`.
-fn kernel_writer(locked: Arc<AtomicBool>) -> lun::WriteFn {
+pub(crate) fn kernel_writer(locked: Arc<AtomicBool>) -> lun::WriteFn {
     kernel_writer_log(locked, Arc::new(Mutex::new(Vec::new())))
 }
 
@@ -449,7 +449,7 @@ async fn rig_opts(max_size: u64, part_ttl: Duration) -> Rig {
 }
 
 /// A request body fed by the test; an `Err` breaks it like a dropped connection.
-fn chan_body() -> (tokio::sync::mpsc::Sender<io::Result<Bytes>>, Body) {
+pub(crate) fn chan_body() -> (tokio::sync::mpsc::Sender<io::Result<Bytes>>, Body) {
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     let s =
         futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|x| (x, rx)) });

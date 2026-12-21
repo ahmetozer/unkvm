@@ -19,7 +19,7 @@ use crate::hid::{
     merge, HidBackend, HidEvent, HidState, HidStats, Key, MouseButton, ResetDone, ResetError,
     ResetLevel,
 };
-use crate::webrtc::tunnel::{STREAM_LINK, STREAM_LINK_CONTROL, STREAM_LINK_MIC};
+use crate::webrtc::tunnel::{STREAM_LINK, STREAM_LINK_CONTROL, STREAM_LINK_MEDIA, STREAM_LINK_MIC};
 use crate::webrtc::{TunnelConn, TunnelEvent, TunnelOut};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -391,6 +391,8 @@ pub struct LinkPrimary {
     camera_bps: std::sync::atomic::AtomicU64,
     /// Keep-awake's forwarding engine when the pointer comes from the helper.
     keep_awake: std::sync::OnceLock<Arc<KeepAwake>>,
+    /// Virtual media requests for the helper (`/api/media` when the drive is the helper's).
+    media: Arc<super::media::Forward>,
 }
 
 fn percentile(sorted: &[Duration], p: f64) -> Option<f64> {
@@ -432,6 +434,7 @@ impl LinkPrimary {
             camera_host: watch::channel(crate::camera::HostState::default()).0,
             camera_bps: Default::default(),
             keep_awake: Default::default(),
+            media: Default::default(),
         });
         (me, rx)
     }
@@ -441,6 +444,11 @@ impl LinkPrimary {
     pub fn attach_keep_awake(&self, ka: Arc<KeepAwake>) {
         ka.set_remote(Remote::Disconnected);
         let _ = self.keep_awake.set(ka);
+    }
+
+    /// Virtual media done by the helper ([`super::media::routes`]).
+    pub fn media(&self) -> Arc<super::media::Forward> {
+        self.media.clone()
     }
 
     /// The backend for functions routed to the helper.
@@ -680,6 +688,7 @@ impl LinkPrimary {
             (was, traffic)
         };
         self.hid.set_up(false);
+        self.media.down();
         if let Some(k) = self.keep_awake.get() {
             k.set_remote(Remote::Disconnected);
         }
@@ -756,6 +765,7 @@ impl LinkPrimary {
                                     last_rx = Instant::now();
                                     self.on_control(&data, epoch)
                                 }
+                                STREAM_LINK_MEDIA if ready => self.media.on_data(&data),
                                 _ => {}
                             }
                             out.consumed(n);
@@ -765,6 +775,9 @@ impl LinkPrimary {
                         ready = true;
                         self.inner().out = Some(out.clone());
                         self.hid.set_up(true);
+                        if let Some(h) = &hello {
+                            self.media.up(out.clone(), h);
+                        }
                         self.publish();
                         if let (Some(k), Some(rx), Some(h)) = (self.keep_awake.get(), ka_wire.as_mut(), hello.as_ref()) {
                             ka_ok = h.features.as_ref().is_some_and(|f| f.iter().any(|f| f == FEATURE_KEEP_AWAKE));

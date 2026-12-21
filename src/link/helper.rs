@@ -14,11 +14,12 @@ use super::dialer::{self, Chan, DEvent, DialOpts, DialWriter};
 use super::key::LinkKey;
 use super::proto::{
     Health, Hello, LinkMsg, Offered, ResetResult, UsbState, FEATURE_HID_RESET, FEATURE_KEEP_AWAKE,
+    FEATURE_MEDIA,
 };
 use crate::control::{self, Control, Incoming};
 use crate::remote::dial::Kind;
 use crate::webrtc::tunnel::{
-    STREAM_LINK, STREAM_LINK_CAMERA, STREAM_LINK_CONTROL, STREAM_LINK_MIC,
+    STREAM_LINK, STREAM_LINK_CAMERA, STREAM_LINK_CONTROL, STREAM_LINK_MEDIA, STREAM_LINK_MIC,
 };
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// The channels of a helper's dial.
-pub const CHANNELS: [Chan; 4] = [
+pub const CHANNELS: [Chan; 5] = [
     Chan {
         id: STREAM_LINK,
         label: "link",
@@ -49,6 +50,12 @@ pub const CHANNELS: [Chan; 4] = [
     Chan {
         id: STREAM_LINK_CAMERA,
         label: "camera",
+        ordered: true,
+        reliable: true,
+    },
+    Chan {
+        id: STREAM_LINK_MEDIA,
+        label: "media",
         ordered: true,
         reliable: true,
     },
@@ -134,16 +141,21 @@ pub struct Helper {
     /// Run keep-awake as the primary says (and say so in the hello). Tests turn it off to act
     /// as an older helper.
     pub keep_awake: bool,
+    /// Virtual media, served to the primary (docs/virtual-media.md "Over the link"); `None`:
+    /// not served (tests: an older helper).
+    pub media: Option<crate::media::Media>,
 }
 
 impl Helper {
     /// `mic`: the player when the gadget has its microphone function (else not offered);
-    /// `camera`: the sink when the gadget's camera function is served (else not offered).
+    /// `camera`: the sink when the gadget's camera function is served (else not offered);
+    /// `media`: this helper's virtual media (off ones too: the primary shows why).
     pub fn from_config(
         cfg: &crate::config::Config,
         ctrl: Control,
         mic: Option<crate::mic::player::Player>,
         camera: Option<Arc<crate::camera::uvc::Sink>>,
+        media: crate::media::Media,
     ) -> anyhow::Result<Self> {
         let key = LinkKey::parse(&cfg.link.key).map_err(|e| anyhow::anyhow!("link.key: {e}"))?;
         let plan = cfg.functions.resolve_all(cfg);
@@ -180,6 +192,7 @@ impl Helper {
             camera,
             hid_reset: true,
             keep_awake: true,
+            media: Some(media),
         })
     }
 }
@@ -387,6 +400,7 @@ async fn session(h: &Helper, d: &mut dialer::Dialer) -> String {
             let f: Vec<String> = [
                 (h.hid_reset, FEATURE_HID_RESET),
                 (h.keep_awake, FEATURE_KEEP_AWAKE),
+                (h.media.is_some(), FEATURE_MEDIA),
             ]
             .iter()
             .filter(|(on, _)| *on)
@@ -414,6 +428,12 @@ async fn session(h: &Helper, d: &mut dialer::Dialer) -> String {
     ));
     let mut last_rx = Instant::now();
     let mut usb = usb_now;
+    // Virtual media requests: run here, never waited for in this loop (bodies are bounded by
+    // the credit window); dropped with the link, which breaks off bodies still arriving.
+    let mut media = h
+        .media
+        .as_ref()
+        .map(|m| super::media::Server::new(m.clone(), w.clone()));
     // Camera frames: reassembled (a new link starts a new sequence), handed to the sink; the
     // target's use of the camera goes to the primary on every change.
     let mut cam_rx = crate::remote::chunk::Reassembler::with_limit(
@@ -443,6 +463,11 @@ async fn session(h: &Helper, d: &mut dialer::Dialer) -> String {
                         STREAM_LINK_CONTROL => {
                             if ctx.send(data).await.is_err() {
                                 break "control loop ended".into();
+                            }
+                        }
+                        STREAM_LINK_MEDIA => {
+                            if let Some(m) = &mut media {
+                                m.on_data(&data);
                             }
                         }
                         STREAM_LINK_MIC => {
@@ -525,6 +550,7 @@ async fn session(h: &Helper, d: &mut dialer::Dialer) -> String {
     // Keep-awake's `on_stream` stops (nobody tells this helper about viewers now); `always`
     // goes on while the link is down.
     h.ctrl.keep_awake().link_lost();
+    drop(media);
     // The control loop ends: it releases what the link held (and clears, being the last
     // client).
     drop(ctx);

@@ -114,6 +114,7 @@ fn helper_for(p: &Primary, key: LinkKey) -> (Helper, Arc<MockHid>) {
         camera: None,
         hid_reset: true,
         keep_awake: true,
+        media: None,
     };
     h.ctrl.start_keep_awake(false);
     (h, mock)
@@ -1711,4 +1712,410 @@ async fn keep_awake_off_stops_the_helper_at_once_and_every_input_kind_pauses_it(
         }
     }
     task.abort();
+}
+
+// ---- virtual media over the link (docs/virtual-media.md "Over the link") ----
+
+mod media {
+    use super::*;
+    use crate::media::{tests as mt, Lun, Media};
+    use axum::body::{Body, Bytes};
+    use axum::http::{Request, StatusCode};
+    use std::path::{Path, PathBuf};
+    use tower::ServiceExt;
+
+    /// A drive on a fake configfs and its image directory.
+    pub(super) struct Drive {
+        _t: tempfile::TempDir,
+        pub dir: PathBuf,
+        pub lun: Lun,
+        pub media: Media,
+    }
+
+    pub(super) fn drive() -> Drive {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("iso");
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let lun = Lun::with_writer(
+            mt::fake_lun(t.path(), true),
+            mt::kernel_writer(Arc::new(AtomicBool::new(false))),
+        );
+        let media = Media::ready_with(
+            dir.clone(),
+            lun.clone(),
+            0,
+            Arc::new(|_: &Path| false),
+            Arc::new(|_: &Path| Ok((1 << 40, 1 << 41))),
+            crate::media::PART_TTL,
+        );
+        Drive {
+            _t: t,
+            dir,
+            lun,
+            media,
+        }
+    }
+
+    pub(super) struct Res {
+        pub status: StatusCode,
+        pub headers: axum::http::HeaderMap,
+        pub json: serde_json::Value,
+    }
+
+    pub(super) async fn send(app: &axum::Router, req: Request<Body>) -> Res {
+        let r = app.clone().oneshot(req).await.unwrap();
+        let (parts, body) = r.into_parts();
+        let b = axum::body::to_bytes(body, 1 << 24).await.unwrap();
+        Res {
+            status: parts.status,
+            headers: parts.headers,
+            json: serde_json::from_slice(&b).unwrap_or(serde_json::Value::Null),
+        }
+    }
+
+    /// What `auth::protect` gives every request of a logged-in browser.
+    pub(super) fn with_session(r: axum::Router) -> axum::Router {
+        r.layer(axum::Extension(crate::auth::Session::standalone()))
+    }
+
+    pub(super) fn get(uri: &str) -> Request<Body> {
+        Request::get(uri).body(Body::empty()).unwrap()
+    }
+
+    pub(super) fn post(uri: &str, v: serde_json::Value) -> Request<Body> {
+        Request::post(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(v.to_string()))
+            .unwrap()
+    }
+
+    pub(super) fn put(name: &str, data: Vec<u8>) -> Request<Body> {
+        Request::put(format!("/api/media/images/{name}"))
+            .header("content-length", data.len())
+            .header("upload-fingerprint", "fp-1")
+            .body(Body::from(data))
+            .unwrap()
+    }
+
+    pub(super) fn bytes(n: usize, seed: u64) -> Vec<u8> {
+        let mut g = Lcg(seed);
+        (0..n).map(|_| g.next() as u8).collect()
+    }
+
+    /// The fields of a status that differ between two drives on their own.
+    fn comparable(mut v: serde_json::Value) -> serde_json::Value {
+        for list in ["images", "partial"] {
+            if let Some(a) = v[list].as_array_mut() {
+                for e in a {
+                    e.as_object_mut().unwrap().remove("mtime");
+                }
+            }
+        }
+        v
+    }
+
+    pub(super) fn helper_with_media(p: &Primary, media: Option<Media>) -> (Helper, Arc<MockHid>) {
+        let (mut h, mock) = helper_for(p, LinkKey::of(&p.id, 0));
+        h.media = media;
+        (h, mock)
+    }
+
+    async fn helper_up(
+        p: &Primary,
+        media: Option<Media>,
+    ) -> (Arc<MockHid>, Arc<AtomicBool>, tokio::task::JoinHandle<()>) {
+        let (h, mock) = helper_with_media(p, media);
+        let stall = h.stall.clone();
+        let task = tokio::spawn(helper::run(h));
+        wait_online(&p.link, true, Duration::from_secs(10))
+            .await
+            .expect("helper connects");
+        (mock, stall, task)
+    }
+
+    /// The same requests on a local drive and through the link to the helper's: the same
+    /// status codes, headers that matter and bodies; the helper's drive does what they say.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn requests_through_the_link_answer_as_local_ones() {
+        let p = primary(false).await;
+        let remote = drive();
+        let (_mock, _stall, task) = helper_up(&p, Some(remote.media.clone())).await;
+        let fwd = with_session(super::super::media::routes(p.link.media()));
+        let near = drive();
+        let local = with_session(crate::media::routes(Some(near.media.clone())));
+        let img = bytes(300_000, 1);
+        let steps: Vec<Box<dyn Fn() -> Request<Body>>> = vec![
+            Box::new(|| get("/api/media")),
+            Box::new(|| {
+                Request::head("/api/media/images/a.iso")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+            Box::new(|| put("a.iso", img.clone())),
+            Box::new(|| put("a.iso", img.clone())),
+            Box::new(|| {
+                Request::head("/api/media/images/a.iso")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+            Box::new(|| put("../x.iso", vec![1, 2, 3])),
+            Box::new(|| {
+                post(
+                    "/api/media/insert",
+                    serde_json::json!({ "name": "a.iso", "mode": "cd" }),
+                )
+            }),
+            Box::new(|| get("/api/media")),
+            Box::new(|| {
+                Request::delete("/api/media/images/a.iso")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+            Box::new(|| {
+                post(
+                    "/api/media/insert",
+                    serde_json::json!({ "name": "nope.iso" }),
+                )
+            }),
+            Box::new(|| post("/api/media/eject", serde_json::json!({}))),
+            Box::new(|| {
+                Request::delete("/api/media/images/a.iso")
+                    .body(Body::empty())
+                    .unwrap()
+            }),
+            Box::new(|| get("/api/media")),
+        ];
+        let mut statuses = vec![];
+        for (n, step) in steps.iter().enumerate() {
+            let a = send(&local, step()).await;
+            let b = send(&fwd, step()).await;
+            assert_eq!(a.status, b.status, "step {n}: {:?} / {:?}", a.json, b.json);
+            assert_eq!(
+                comparable(a.json.clone()),
+                comparable(b.json.clone()),
+                "step {n}"
+            );
+            for h in [
+                "content-type",
+                "upload-offset",
+                "upload-complete",
+                "upload-total",
+                "upload-fingerprint",
+            ] {
+                assert_eq!(a.headers.get(h), b.headers.get(h), "step {n}: {h}");
+            }
+            statuses.push(b.status.as_u16());
+            // The helper's drive did what the answer says.
+            if n == 6 {
+                assert_eq!(remote.lun.file().unwrap(), remote.dir.join("a.iso"));
+            }
+            if n == 10 {
+                assert_eq!(remote.lun.file(), None);
+            }
+        }
+        assert_eq!(
+            statuses,
+            [200, 404, 201, 409, 200, 404, 200, 200, 409, 404, 200, 204, 200]
+        );
+        assert!(!remote.dir.join("a.iso").exists());
+        task.abort();
+    }
+
+    /// No helper, an older helper and a helper without `[media] isodir`: unavailable with a
+    /// clear reason, never a wait.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn without_a_helper_that_serves_it_media_is_off_with_the_reason() {
+        let p = primary(false).await;
+        let fwd = with_session(super::super::media::routes(p.link.media()));
+        let t = Instant::now();
+        let s = send(&fwd, get("/api/media")).await;
+        assert_eq!(s.status, StatusCode::OK);
+        assert_eq!(s.json["available"], false);
+        assert_eq!(s.json["code"], "helper_offline");
+        assert!(s.json["reason"].as_str().unwrap().contains("not connected"));
+        let e = send(&fwd, post("/api/media/eject", serde_json::json!({}))).await;
+        assert_eq!(e.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(e.json["code"], "helper_offline");
+        let u = send(&fwd, put("a.iso", vec![0; 10])).await;
+        assert_eq!(u.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(t.elapsed() < Duration::from_millis(500));
+
+        // An older helper (no `media` feature).
+        let (_m, _s, task) = helper_up(&p, None).await;
+        let s = send(&fwd, get("/api/media")).await;
+        assert_eq!(s.json["code"], "helper_unsupported");
+        assert!(
+            s.json["reason"]
+                .as_str()
+                .unwrap()
+                .contains("update unkvm on the helper"),
+            "{}",
+            s.json
+        );
+        task.abort();
+        wait_online(&p.link, false, Duration::from_secs(6))
+            .await
+            .expect("gone");
+
+        // A helper without [media] isodir: its own answer.
+        let off = Media::off(
+            "not_configured",
+            "virtual media is off on the USB helper: set [media] isodir",
+        );
+        let (_m, _s, task) = helper_up(&p, Some(off)).await;
+        let s = send(&fwd, get("/api/media")).await;
+        assert_eq!(s.json["available"], false);
+        assert_eq!(s.json["code"], "not_configured");
+        assert!(s.json["reason"].as_str().unwrap().contains("USB helper"));
+        task.abort();
+    }
+
+    /// The link drops in the middle of an upload: the browser gets 503 `helper_offline`, the
+    /// helper keeps what arrived in the `.part`, and once the helper is back the upload
+    /// continues from `HEAD`'s offset through the primary to the whole image.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_upload_cut_by_the_link_resumes_through_the_primary() {
+        let p = primary(false).await;
+        let d = drive();
+        let (_mock, stall, task) = helper_up(&p, Some(d.media.clone())).await;
+        let fwd = with_session(super::super::media::routes(p.link.media()));
+        let total = 3 << 20;
+        let img = bytes(total, 7);
+        let (tx, body) = mt::chan_body();
+        let req = Request::put("/api/media/images/big.iso")
+            .header("content-length", total)
+            .header("upload-fingerprint", "fp-big")
+            .body(body)
+            .unwrap();
+        let app = fwd.clone();
+        let put = tokio::spawn(async move { send(&app, req).await });
+        // A first part arrives on the helper.
+        for c in img[..1 << 20].chunks(64 * 1024) {
+            tx.send(Ok(Bytes::copy_from_slice(c))).await.unwrap();
+        }
+        let part = d.dir.join("big.iso.part");
+        wait_for(Duration::from_secs(10), || {
+            std::fs::metadata(&part).is_ok_and(|m| m.len() >= 512 * 1024)
+        })
+        .await
+        .expect("the first part reaches the helper's disk");
+        // The link stops.
+        stall.store(true, Ordering::Release);
+        let r = tokio::time::timeout(Duration::from_secs(8), put)
+            .await
+            .expect("the browser gets an answer")
+            .unwrap();
+        assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.json);
+        assert_eq!(r.json["code"], "helper_offline");
+        drop(tx);
+        // Meanwhile: unavailable, with the reason.
+        let s = send(&fwd, get("/api/media")).await;
+        assert_eq!(s.json["code"], "helper_offline");
+        stall.store(false, Ordering::Release);
+        wait_online(&p.link, true, Duration::from_secs(20))
+            .await
+            .expect("the helper reconnects");
+        // The client's resume: HEAD, then the rest from there.
+        let h = send(
+            &fwd,
+            Request::head("/api/media/images/big.iso")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(h.status, StatusCode::OK);
+        assert_eq!(h.headers["upload-total"], total.to_string().as_str());
+        assert_eq!(h.headers["upload-fingerprint"], "fp-big");
+        let at: usize = h.headers["upload-offset"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((512 * 1024..=1 << 20).contains(&at), "offset {at}");
+        // Another file under that name is refused as in local mode.
+        let wrong = send(
+            &fwd,
+            Request::put("/api/media/images/big.iso")
+                .header("content-range", format!("bytes {at}-{}/{total}", total - 1))
+                .header("upload-fingerprint", "fp-other")
+                .body(Body::from(img[at..].to_vec()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(wrong.status, StatusCode::CONFLICT);
+        assert_eq!(wrong.json["code"], "mismatch");
+        let rest = send(
+            &fwd,
+            Request::put("/api/media/images/big.iso")
+                .header("content-range", format!("bytes {at}-{}/{total}", total - 1))
+                .header("upload-fingerprint", "fp-big")
+                .body(Body::from(img[at..].to_vec()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(rest.status, StatusCode::CREATED, "{}", rest.json);
+        assert_eq!(std::fs::read(d.dir.join("big.iso")).unwrap(), img);
+        assert!(!part.exists());
+        task.abort();
+    }
+
+    /// Keys still go through within a bounded time while an upload fills the link (a slow
+    /// link: the helper reads 1 MB/s), and the upload still moves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn keys_are_not_held_up_by_an_upload() {
+        let p = primary(false).await;
+        let d = drive();
+        let (h, mock) = helper_with_media(&p, Some(d.media.clone()));
+        h.read_bps.store(1_000_000, Ordering::Relaxed);
+        let task = tokio::spawn(helper::run(h));
+        wait_online(&p.link, true, Duration::from_secs(10))
+            .await
+            .expect("helper connects");
+        let fwd = with_session(super::super::media::routes(p.link.media()));
+        let total = 6 << 20;
+        let img = bytes(total, 3);
+        let req = put("slow.iso", img.clone());
+        let app = fwd.clone();
+        let t0 = Instant::now();
+        let up = tokio::spawn(async move { send(&app, req).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let a = key("KeyA");
+        let mut lat = Vec::new();
+        for n in 0..20 {
+            let before = mock.events().len();
+            let t = Instant::now();
+            p.link.hid().key(a, n % 2 == 0);
+            wait_for(Duration::from_secs(3), || mock.events().len() > before)
+                .await
+                .expect("the key arrives");
+            lat.push(t.elapsed());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let during = std::fs::metadata(d.dir.join("slow.iso.part")).map_or(0, |m| m.len());
+        let r = tokio::time::timeout(Duration::from_secs(30), up)
+            .await
+            .expect("the upload ends")
+            .unwrap();
+        lat.sort();
+        println!(
+            "key latency median {} ms, max {} ms during the upload; {total} B in {} ms",
+            lat[lat.len() / 2].as_millis(),
+            lat[lat.len() - 1].as_millis(),
+            t0.elapsed().as_millis()
+        );
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+        assert!(
+            during > 0 && (during as usize) < total,
+            "the keys went during the upload: {during}"
+        );
+        // A key waits behind at most BULK_WINDOW of the upload: 33 ms at 1 MB/s.
+        assert!(
+            lat[lat.len() - 1] < Duration::from_millis(150),
+            "key latency {lat:?}"
+        );
+        assert_eq!(std::fs::read(d.dir.join("slow.iso")).unwrap(), img);
+        assert_eq!(p.link.report()["reconnects"], 0, "the link stayed up");
+        task.abort();
+    }
 }

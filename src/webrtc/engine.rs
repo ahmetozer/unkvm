@@ -2787,6 +2787,13 @@ impl Engine {
                     t.drain(&mut |p, f, to, d| net.send(p, f, to, d));
                 }
             }
+            Side::TunnelBulk { id, data } => {
+                if let Some(t) = self.tunnels.iter_mut().find(|t| t.id == id) {
+                    t.queue_bulk(data);
+                    let net = &mut self.net;
+                    t.drain(&mut |p, f, to, d| net.send(p, f, to, d));
+                }
+            }
             Side::TunnelMedia { id, stream, data } => {
                 if let Some(t) = self.tunnels.iter_mut().find(|t| t.id == id) {
                     t.queue_media(stream, data);

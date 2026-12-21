@@ -425,12 +425,12 @@ async fn main() -> anyhow::Result<()> {
         cfg.hid.otg.camera_frames = cfg.camera.frames()?;
     }
     let helper = cfg.link.is_helper();
-    // The virtual media drive only with [media] isodir set and usable, on a gadget that has a
-    // web page to drive it (a helper runs one only with server.listen). Unset: the gadget is
-    // exactly as without the feature.
+    // The virtual media drive only with [media] isodir set and usable, on the gadget that is
+    // plugged into the target: a helper's (the primary's page drives it over the link), or a
+    // single host's. Unset: the gadget is exactly as without the feature.
     let media_dir = media::prepare_dir(&cfg.media);
-    cfg.hid.otg.mass_storage =
-        gadget && matches!(media_dir, Some(Ok(_))) && (!helper || cfg.server.listen_set);
+    let media_remote = !helper && !plan.hid_local();
+    cfg.hid.otg.mass_storage = gadget && matches!(media_dir, Some(Ok(_))) && !media_remote;
     // The primary's side of the link: helper tunnels, and the backend of helper functions.
     let link = (!helper && cfg.link.accept).then(|| {
         let (l, rx) = link::primary::LinkPrimary::new(&cfg.link, &plan);
@@ -550,12 +550,36 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+    let media = if helper && media_dir.is_none() {
+        media::Media::off(
+            "not_configured",
+            "virtual media is off on the USB helper: set [media] isodir in the helper's config \
+             (docs/virtual-media.md)",
+        )
+    } else if media_remote && link.is_some() {
+        if media_dir.is_some() {
+            tracing::info!(
+                "media: [media] isodir is not used here: the drive is the USB helper's (set \
+                 [media] isodir there)"
+            );
+        }
+        media::Media::off("helper_offline", link::media::HELPER_OFFLINE)
+    } else {
+        media::Media::at_start(
+            &cfg.media,
+            media_dir,
+            local.as_ref().and_then(|h| h.usb_media()),
+            gadget,
+            media_remote,
+        )
+    };
     if helper {
         let h = link::helper::Helper::from_config(
             &cfg,
             ctrl.clone(),
             mic_player.take(),
             cam_sink.as_ref().ok().cloned(),
+            media.clone(),
         )?;
         let task = tokio::spawn(link::helper::run(h));
         if !cfg.server.listen_set {
@@ -638,14 +662,9 @@ async fn main() -> anyhow::Result<()> {
             vec![],
         ),
     };
-    let media = media::Media::at_start(
-        &cfg.media,
-        media_dir,
-        local.as_ref().and_then(|h| h.usb_media()),
-        gadget,
-        !helper && !plan.hid_local(),
-    );
     let mut state = web::AppState::start(&cfg, &ctrl, Some(mic))?;
+    // The drive is the helper's: `/api/media` goes over the link.
+    state.media_forward = link.as_ref().filter(|_| media_remote).map(|l| l.media());
     state.link = link;
     state.camera = Some(cam);
     state.media = Some(media);

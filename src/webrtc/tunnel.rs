@@ -47,6 +47,15 @@ pub const STREAM_LINK_MIC: u16 = 3;
 /// A helper's tunnel: the viewer's camera, primary to helper (docs/camera.md): frame messages
 /// in chunks, ordered and reliable, newest frame first ([`TunnelOut::send_camera`]).
 pub const STREAM_LINK_CAMERA: u16 = 4;
+/// A helper's tunnel: virtual media requests (docs/virtual-media.md "Over the link"), both
+/// ways, ordered and reliable; the primary's side moves into SCTP only what [`BULK_WINDOW`]
+/// allows ([`TunnelOut::send_bulk`]).
+pub const STREAM_LINK_MEDIA: u16 = 5;
+/// Bulk data (a helper's `media` channel, image uploads): messages move into SCTP only while
+/// nothing else waits and the channel holds less than this, so a key press waits behind at
+/// most this much of an upload (as [`CAMERA_WINDOW`] for pictures). Throughput is about this
+/// much per round trip: 5 MB/s at the 6 ms measured phone to Pi Zero.
+pub const BULK_WINDOW: usize = 32 * 1024;
 /// Camera frames: chunks move into SCTP only while nothing else waits and the channel holds
 /// less than this (sent and not yet acknowledged, or not yet sent), so a key press or a
 /// microphone packet never waits behind more than this plus one chunk of a picture: SCTP sends
@@ -196,6 +205,11 @@ pub(super) enum Side {
         /// Pace: bytes a second (0: no limit).
         bps: u64,
     },
+    /// Bulk data ([`TunnelOut::send_bulk`]).
+    TunnelBulk {
+        id: u64,
+        data: Vec<u8>,
+    },
     /// Real-time media ([`TunnelOut::send_media`]).
     TunnelMedia {
         id: u64,
@@ -241,6 +255,8 @@ pub struct Pressure {
     pub camera_backlog: AtomicUsize,
     /// Camera frames replaced by a newer one before they went out whole.
     pub camera_dropped: AtomicU64,
+    /// Bulk data: bytes held by the engine plus the channel's buffered amount.
+    pub bulk_backlog: AtomicUsize,
     /// Datagrams and bytes both ways (for the log line when the tunnel ends).
     pub traffic: Traffic,
 }
@@ -453,6 +469,20 @@ impl TunnelOut {
         })
     }
 
+    /// Send one message of bulk data (a helper tunnel's `media` channel). Never waits and is
+    /// never refused while the tunnel is up: the caller bounds what it hands over (the media
+    /// forwarder's credit window); the engine moves it into SCTP only while nothing else waits
+    /// and the channel holds less than [`BULK_WINDOW`]. False once the tunnel is gone.
+    pub fn send_bulk(&self, data: Vec<u8>) -> bool {
+        if self.pressure.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        self.pressure
+            .bulk_backlog
+            .fetch_add(data.len(), Ordering::AcqRel);
+        self.cmd(Side::TunnelBulk { id: self.id, data })
+    }
+
     /// Hand an MJPEG message (`head` ++ `body`) to the engine, which cuts it
     /// into chunks. Never waits: the caller checks [`Pressure::mjpeg_has_room`]
     /// first. The picture is shared, not copied. False once the tunnel is gone.
@@ -543,6 +573,10 @@ pub(super) struct Tunnel {
     camera_tokens: f64,
     camera_refill: Instant,
     camera_wake: Option<Instant>,
+    /// The channel of bulk data (a helper's `media`), and its messages waiting, oldest first.
+    bulk_stream: Option<u16>,
+    bulk: VecDeque<Vec<u8>>,
+    bulk_bytes: usize,
     /// The channel of MJPEG pictures (a browser's).
     mjpeg_stream: Option<u16>,
     /// MJPEG messages being chunked into SCTP, oldest first.
@@ -796,6 +830,53 @@ impl Tunnel {
         self.publish_camera(Some(b));
     }
 
+    /// Hold a message of bulk data ([`TunnelOut::send_bulk`]).
+    pub fn queue_bulk(&mut self, data: Vec<u8>) {
+        if self.end.is_some() || self.bulk_stream.and_then(|s| self.chan_of(s)).is_none() {
+            let _ =
+                self.pressure
+                    .bulk_backlog
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+                        Some(v.saturating_sub(data.len()))
+                    });
+            return;
+        }
+        self.bulk_bytes += data.len();
+        self.bulk.push_back(data);
+    }
+
+    /// Move bulk messages into SCTP while nothing else waits and the channel holds less than
+    /// [`BULK_WINDOW`], then publish the backlog.
+    fn pump_bulk(&mut self) {
+        let Some(cid) = self.bulk_stream.and_then(|s| self.chan_of(s)) else {
+            return;
+        };
+        let Some(mut ch) = self.rtc.channel(cid) else {
+            return; // not open yet
+        };
+        while self.out.is_empty() && self.media.is_empty() {
+            if ch.buffered_amount() >= BULK_WINDOW {
+                break;
+            }
+            let Some(d) = self.bulk.front() else {
+                break;
+            };
+            match ch.write(true, d) {
+                Ok(true) => {
+                    self.bulk_bytes -= d.len();
+                    self.bulk.pop_front();
+                }
+                Ok(false) => break, // SCTP's buffer is full: on the next flush
+                Err(e) => {
+                    self.end = Some(format!("bulk channel write: {e}"));
+                    break;
+                }
+            }
+        }
+        let backlog = self.bulk_bytes + ch.buffered_amount();
+        self.pressure.bulk_backlog.store(backlog, Ordering::Release);
+    }
+
     /// Hold an MJPEG message from the application side for chunking.
     pub fn queue_frame(&mut self, seq: u32, head: Vec<u8>, body: bytes::Bytes) {
         let n = head.len() + body.len();
@@ -905,14 +986,17 @@ impl Tunnel {
         // on its own and small.
         self.pump_media();
         self.pump_camera();
+        self.pump_bulk();
         self.pump_mjpeg();
         let mut buffered = 0;
         for (cid, s) in self.chans.clone() {
             if Some(s) == self.mjpeg_stream
                 || Some(s) == self.media_stream
                 || Some(s) == self.camera_stream
+                || Some(s) == self.bulk_stream
             {
-                continue; // bounded on their own (MJPEG_PUMP_WINDOW, MEDIA_WINDOW, CAMERA_WINDOW)
+                continue; // bounded on their own (MJPEG_PUMP_WINDOW, MEDIA_WINDOW, CAMERA_WINDOW,
+                          // BULK_WINDOW)
             }
             if let Some(mut ch) = self.rtc.channel(cid) {
                 buffered += ch.buffered_amount();
@@ -1160,6 +1244,7 @@ pub(super) fn create(hook: &TunnelHook, p: NewTunnel<'_>) -> Result<(Tunnel, Tun
             (STREAM_LINK_CONTROL, "control", true, true),
             (STREAM_LINK_MIC, "mic", false, false),
             (STREAM_LINK_CAMERA, "camera", true, true),
+            (STREAM_LINK_MEDIA, "media", true, true),
         ],
     };
     for &(stream, label, ordered, reliable) in set {
@@ -1216,6 +1301,9 @@ pub(super) fn create(hook: &TunnelHook, p: NewTunnel<'_>) -> Result<(Tunnel, Tun
         camera_tokens: 0.0,
         camera_refill: p.now,
         camera_wake: None,
+        bulk_stream: (d.kind == Kind::Helper).then_some(STREAM_LINK_MEDIA),
+        bulk: VecDeque::new(),
+        bulk_bytes: 0,
         mjpeg_stream: (d.kind == Kind::Browser).then_some(STREAM_MJPEG),
         frames: VecDeque::new(),
         frames_unsent: 0,

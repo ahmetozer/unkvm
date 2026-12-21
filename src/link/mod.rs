@@ -17,6 +17,7 @@
 pub mod dialer;
 pub mod helper;
 pub mod key;
+pub mod media;
 pub mod primary;
 pub mod proto;
 
