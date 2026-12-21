@@ -43,6 +43,8 @@
   import { emptyCameraStats } from '../lib/camera';
   import CameraSection from './CameraSection.svelte';
   import RemoteSection from './RemoteSection.svelte';
+  import MediaSection from './MediaSection.svelte';
+  import { fetchMedia, type MediaStatus } from '../lib/media';
   import { remoteInfo, forget, readInfo } from '../lib/remote/keeper';
   import { revokeAll } from '../lib/remote/resume';
   import { remoteKv, request, tunnelled, type LinkKind } from '../lib/link';
@@ -79,6 +81,7 @@
     setCameraPrefs = () => {},
     refreshCamera = () => {},
     setVolume = () => {},
+    initialMedia = null,
   }: {
     onClose: () => void;
     /** Scroll to this section when the panel opens. */
@@ -120,6 +123,8 @@
     setCameraPrefs?: (p: Partial<CameraPrefs>) => void;
     refreshCamera?: () => void;
     setVolume?: (v: number) => void;
+    /** Virtual media's status to start from (tests); fetched when the panel opens. */
+    initialMedia?: MediaStatus | null;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -127,6 +132,10 @@
   // svelte-ignore state_referenced_locally
   let settings = $state<Settings | null>(initialSettings);
   let note = $state('');
+  // svelte-ignore state_referenced_locally
+  let media = $state<MediaStatus | null>(initialMedia);
+  // Shown when configured; greyed with the reason when configured but unusable here.
+  const mediaShown = $derived(!!media && media.code !== 'not_configured');
   let caState = $state<{ present: boolean; fingerprint: string | null } | null>(null);
   const apple = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
   async function signOutAll(): Promise<string> {
@@ -213,6 +222,9 @@
 
   onMount(() => {
     void readInfo(remoteKv());
+    fetchMedia(request)
+      .then((m) => (media = m))
+      .catch(() => {});
     request('/api/tls', { credentials: 'same-origin', cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => (caState = j ? { present: j.ca_present === true, fingerprint: j.ca_fingerprint ?? null } : null))
@@ -281,6 +293,12 @@
       <h3 id="h-input">{sectionTitle('input')}</h3>
       <InputSection {control} {input} />
     </section>
+    {#if mediaShown}
+      <section id="sec-media" aria-labelledby="h-media">
+        <h3 id="h-media">{sectionTitle('media')}</h3>
+        <MediaSection initial={media} remote={linkKind === 'remote' || tunnelled()} />
+      </section>
+    {/if}
     {#if control.helper}
       <section id="sec-helper" aria-labelledby="h-helper">
         <h3 id="h-helper">{sectionTitle('helper')}</h3>
