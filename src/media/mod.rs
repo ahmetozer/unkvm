@@ -62,6 +62,10 @@ const MIB: u64 = 1024 * 1024;
 const SPACE_CHECK_EVERY: u64 = 8 * MIB;
 /// Free space an upload of unknown length leaves at least.
 const SPACE_MARGIN: u64 = MIB;
+/// Unfinished uploads not written for this long are removed (at start and when listing).
+pub const PART_TTL: Duration = Duration::from_secs(24 * 3600);
+/// The request header carrying the client's fingerprint of the file.
+pub const FINGERPRINT: &str = "upload-fingerprint";
 /// A long upload keeps its login session alive this often.
 const TOUCH_EVERY: Duration = Duration::from_secs(30);
 
@@ -109,7 +113,9 @@ struct Ready {
     max_size: u64,
     read_only: crate::state::ReadOnlyCheck,
     space: SpaceFn,
-    /// Names with an upload running.
+    /// Unfinished uploads older than this are removed.
+    part_ttl: Duration,
+    /// Names with an upload running (until its writer is done).
     uploads: Mutex<HashSet<String>>,
     /// Insert, eject and delete one at a time.
     ops: Mutex<()>,
@@ -144,6 +150,8 @@ pub struct Status {
     /// Free and total bytes of `isodir`'s file system.
     pub free: Option<u64>,
     pub total: Option<u64>,
+    /// Bytes the unfinished uploads still need (counted against `free` by a new upload).
+    pub reserved: u64,
     pub images: Vec<Entry>,
     /// Uploads not finished (`<name>.part`), by image name.
     pub partial: Vec<Entry>,
@@ -187,6 +195,7 @@ impl Media {
             max_size_mb.saturating_mul(MIB),
             Arc::new(crate::state::fs_readonly),
             Arc::new(store::space),
+            PART_TTL,
         )
     }
 
@@ -197,16 +206,20 @@ impl Media {
         max_size: u64,
         read_only: crate::state::ReadOnlyCheck,
         space: SpaceFn,
+        part_ttl: Duration,
     ) -> Self {
-        Self(Arc::new(Ok(Ready {
+        let r = Ready {
             dir,
             lun,
             max_size,
             read_only,
             space,
+            part_ttl,
             uploads: Mutex::new(HashSet::new()),
             ops: Mutex::new(()),
-        })))
+        };
+        r.expire();
+        Self(Arc::new(Ok(r)))
     }
 
     /// What start-up found: `dir` from [`prepare_dir`], `drive` from the local gadget
@@ -278,6 +291,7 @@ impl Media {
                 }
             }
         };
+        r.expire();
         let (images, partial) = store::list(&r.dir).unwrap_or_else(|e| {
             tracing::warn!("media: reading {}: {e}", r.dir.display());
             Default::default()
@@ -293,6 +307,7 @@ impl Media {
             max_size: (r.max_size > 0).then_some(r.max_size),
             free: space.map(|s| s.0),
             total: space.map(|s| s.1),
+            reserved: store::reserved(&r.dir, None),
             images,
             partial,
             inserted: r.inserted(),
@@ -302,6 +317,17 @@ impl Media {
 }
 
 impl Ready {
+    /// Remove unfinished uploads older than `part_ttl`, never one being written.
+    fn expire(&self) {
+        if self.is_read_only() {
+            return;
+        }
+        let busy = lock(&self.uploads);
+        for n in store::expire_parts(&self.dir, self.part_ttl, &busy) {
+            tracing::info!("media: removed the unfinished upload of {n} (untouched for a day)");
+        }
+    }
+
     fn is_read_only(&self) -> bool {
         (self.read_only)(&self.dir.join("x"))
     }
@@ -435,16 +461,18 @@ async fn insert(State(m): State<Media>, Json(b): Json<InsertBody>) -> Response {
         }
         let f = store::open_image(&r.dir, &b.name).map_err(|e| r.io_error(&b.name, &e))?;
         let size = f.metadata().map(|md| md.len()).unwrap_or(0);
-        drop(f);
         if size == 0 {
             return Err(err(
                 StatusCode::BAD_REQUEST,
                 &format!("{} is empty", b.name),
             ));
         }
-        r.lun
-            .insert(&r.dir.join(&b.name), b.mode)
-            .map_err(lun_error)?;
+        // The kernel opens what `file` names, in this process (filp_open in the writer's
+        // context): the descriptor checked above, not a path that could be swapped meanwhile.
+        use std::os::fd::AsRawFd;
+        let by_fd = PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()));
+        r.lun.insert(&by_fd, b.mode).map_err(lun_error)?;
+        drop(f);
         tracing::info!(
             "media: inserted {} as {}",
             b.name,
@@ -510,24 +538,13 @@ async fn delete(State(m): State<Media>, UrlPath(name): UrlPath<String>) -> Respo
         let mut found = false;
         // `unlink` never follows a symlink; only regular files are ours to remove.
         for n in [name.clone(), format!("{name}{}", store::PART)] {
-            let p = r.dir.join(&n);
-            match std::fs::symlink_metadata(&p) {
-                Ok(md) if md.file_type().is_file() => {
-                    std::fs::remove_file(&p).map_err(|e| r.io_error(&n, &e))?;
-                    found = true;
-                }
-                Ok(_) => {
-                    return Err(err(
-                        StatusCode::BAD_REQUEST,
-                        &format!("{n} is not a regular file"),
-                    ))
-                }
-                Err(_) => {}
-            }
+            found |= store::remove_regular(&r.dir.join(&n)).map_err(|e| r.io_error(&n, &e))?;
         }
         if !found {
             return Err(err(StatusCode::NOT_FOUND, &format!("no image {name}")));
         }
+        let meta = store::meta_name(&name);
+        let _ = store::remove_regular(&r.dir.join(meta));
         tracing::info!("media: deleted {name}");
         Ok(())
     })
@@ -538,27 +555,48 @@ async fn delete(State(m): State<Media>, UrlPath(name): UrlPath<String>) -> Respo
     }
 }
 
+/// `HEAD`: `upload-offset`, `upload-complete`, and from the upload record `upload-total` and
+/// `upload-fingerprint` (absent when unknown).
 async fn upload_offset(State(m): State<Media>, UrlPath(name): UrlPath<String>) -> Response {
-    let r = match m.get() {
-        Ok(r) => r,
-        Err(r) => return r,
-    };
+    if let Err(r) = m.get() {
+        return r;
+    }
     if let Err(e) = store::check_name(&name) {
         return bad_name(e);
     }
-    let (off, complete) = match (
-        store::part_size(&r.dir, &name),
-        store::image_size(&r.dir, &name),
-    ) {
-        (Some(n), _) => (n, false),
-        (None, Some(n)) => (n, true),
-        (None, None) => return StatusCode::NOT_FOUND.into_response(),
+    let m2 = m.clone();
+    let found = blocking(move || {
+        let r = m2.get().ok()?;
+        let at = match (
+            store::part_size(&r.dir, &name),
+            store::image_size(&r.dir, &name),
+        ) {
+            (Some(n), _) => (n, false),
+            (None, Some(n)) => (n, true),
+            (None, None) => return None,
+        };
+        Some((at, store::read_meta(&r.dir, &name)))
+    })
+    .await;
+    let ((off, complete), meta) = match found {
+        Ok(Some(x)) => x,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(r) => return r,
     };
     let mut res = StatusCode::OK.into_response();
     let h = res.headers_mut();
     h.insert("upload-offset", HeaderValue::from(off));
     if complete {
         h.insert("upload-complete", HeaderValue::from_static("1"));
+    }
+    if let Some(meta) = meta {
+        h.insert("upload-total", HeaderValue::from(meta.total));
+        if let Some(v) = meta
+            .fingerprint
+            .and_then(|f| HeaderValue::from_str(&f).ok())
+        {
+            h.insert(FINGERPRINT, v);
+        }
     }
     res
 }
@@ -606,6 +644,22 @@ fn no_space(need: u64, free: u64) -> Response {
     )
 }
 
+/// 409 with a code and, when known, where the upload is.
+fn conflict(code: &str, msg: &str, offset: Option<u64>) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({ "error": msg, "code": code, "offset": offset })),
+    )
+        .into_response()
+}
+
+/// What the request side hands the writer thread.
+enum Chunk {
+    Data(Bytes),
+    /// The body ended as announced: finish the image when it is complete.
+    End,
+}
+
 /// How the writer thread stopped.
 enum WriteEnd {
     Io(io::Error),
@@ -616,18 +670,39 @@ enum WriteEnd {
     },
 }
 
-/// The writer thread: chunks from `rx` to the `.part` file, the free space checked every
-/// [`SPACE_CHECK_EVERY`] bytes. Returns the file's size.
+/// What the writer thread did.
+struct Written {
+    /// The `.part`'s size (or the image's, when finished).
+    size: u64,
+    /// Renamed to the image.
+    finished: bool,
+}
+
+/// The writer thread: chunks to the `.part` file, the free space checked every
+/// [`SPACE_CHECK_EVERY`] bytes; at [`Chunk::End`] with the image complete, renamed to it. It owns
+/// the upload's guard, so the name stays busy until the file is closed (also when the request
+/// was dropped).
+#[allow(clippy::too_many_arguments)]
 fn write_part(
     mut f: std::fs::File,
-    mut rx: tokio::sync::mpsc::Receiver<Bytes>,
+    mut rx: tokio::sync::mpsc::Receiver<Chunk>,
     dir: PathBuf,
+    name: String,
     space: SpaceFn,
     total: Option<u64>,
     mut at: u64,
-) -> Result<u64, WriteEnd> {
+    _guard: UploadGuard,
+) -> Result<Written, WriteEnd> {
     let mut since_check = 0u64;
-    while let Some(b) = rx.blocking_recv() {
+    let mut ended = false;
+    while let Some(c) = rx.blocking_recv() {
+        let b = match c {
+            Chunk::Data(b) => b,
+            Chunk::End => {
+                ended = true;
+                break;
+            }
+        };
         f.write_all(&b).map_err(WriteEnd::Io)?;
         at += b.len() as u64;
         since_check += b.len() as u64;
@@ -643,7 +718,20 @@ fn write_part(
         }
     }
     f.sync_all().map_err(WriteEnd::Io)?;
-    Ok(at)
+    drop(f);
+    let complete = total.is_none_or(|t| at == t);
+    if !ended || !complete {
+        return Ok(Written {
+            size: at,
+            finished: false,
+        });
+    }
+    store::rename_noreplace(&dir, &format!("{name}{}", store::PART), &name)
+        .map_err(WriteEnd::Io)?;
+    Ok(Written {
+        size: at,
+        finished: true,
+    })
 }
 
 async fn upload(
@@ -667,6 +755,16 @@ async fn upload(
         Ok(x) => x,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
+    let fingerprint = match headers.get(FINGERPRINT).map(|v| v.to_str()) {
+        None => None,
+        Some(Ok(f)) if store::fingerprint_ok(f) => Some(f.to_string()),
+        Some(_) => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "upload-fingerprint must be 1 to 128 of [A-Za-z0-9._:-]",
+            )
+        }
+    };
     let length = content_length(&headers);
     // `end`: where this request's body ends; `total`: the image's size, when known.
     let (start, end, total) = match range {
@@ -684,57 +782,111 @@ async fn upload(
     if r.max_size > 0 && total.is_some_and(|t| t > r.max_size) {
         return too_large(r.max_size);
     }
-    // One upload per name.
+    // One upload per name; the writer thread holds the name until it is done.
     if !lock(&r.uploads).insert(name.clone()) {
         return err(
             StatusCode::CONFLICT,
             &format!("an upload of {name} is already running"),
         );
     }
-    let _guard = UploadGuard {
+    let guard = UploadGuard {
         media: m.clone(),
         name: name.clone(),
     };
-    if store::exists(&r.dir, &name) {
-        return err(
-            StatusCode::CONFLICT,
-            &format!("{name} exists: delete it first"),
-        );
-    }
-    let (dir, n) = (r.dir.clone(), name.clone());
-    let opened = blocking(move || -> io::Result<(std::fs::File, u64)> {
-        let f = store::open_part(&dir, &n, start == 0)?;
-        let size = f.metadata()?.len();
-        Ok((f, size))
-    })
+    let (dir, n, fp) = (r.dir.clone(), name.clone(), fingerprint.clone());
+    // Opened, or why not; the guard comes back with the file.
+    let opened = blocking(
+        move || -> (Result<(std::fs::File, u64), Response>, UploadGuard) {
+            let r = match guard.media.get() {
+                Ok(r) => r,
+                Err(e) => return (Err(e), guard),
+            };
+            let go = || -> Result<(std::fs::File, u64), Response> {
+                if store::exists(&dir, &n) {
+                    return Err(conflict(
+                        "exists",
+                        &format!("{n} exists: delete it first"),
+                        None,
+                    ));
+                }
+                let meta = store::Meta {
+                    total: total.unwrap_or(0),
+                    fingerprint: fp,
+                };
+                if start == 0 {
+                    // A new upload (or one started over): the record first, then an empty .part.
+                    if total.is_some() {
+                        store::write_meta(&dir, &n, &meta).map_err(|e| r.io_error(&n, &e))?;
+                    } else {
+                        let _ = store::remove_regular(&dir.join(store::meta_name(&n)));
+                    }
+                } else {
+                    // A resume must be of the same file: the same total and fingerprint.
+                    match store::read_meta(&dir, &n) {
+                        Some(old) if old == meta => {}
+                        _ if store::part_size(&dir, &n).is_none() => {
+                            return Err(conflict(
+                                "no_upload",
+                                &format!("there is no upload of {n} to continue: start it over"),
+                                Some(0),
+                            ))
+                        }
+                        _ => {
+                            return Err(conflict(
+                                "mismatch",
+                                &format!(
+                                    "the unfinished upload of {n} is of another file (size or \
+                                 fingerprint differ): start it over or cancel"
+                                ),
+                                store::part_size(&dir, &n),
+                            ))
+                        }
+                    }
+                }
+                let f = store::open_part(&dir, &n, start == 0).map_err(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        conflict(
+                            "no_upload",
+                            &format!("there is no upload of {n} to continue: start it over"),
+                            Some(0),
+                        )
+                    } else {
+                        r.io_error(&n, &e)
+                    }
+                })?;
+                let size = f.metadata().map_err(|e| r.io_error(&n, &e))?.len();
+                Ok((f, size))
+            };
+            (go(), guard)
+        },
+    )
     .await;
-    let (file, size) = match opened {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => return r.io_error(&name, &e),
-        Err(resp) => return resp,
+    let (file, size, guard) = match opened {
+        Ok((Ok((f, size)), g)) => (f, size, g),
+        Ok((Err(resp), _)) | Err(resp) => return resp,
     };
     if size != start {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": format!("the upload of {name} is at byte {size}, not {start}"),
-                "offset": size,
-            })),
-        )
-            .into_response();
+        return conflict(
+            "offset",
+            &format!("the upload of {name} is at byte {size}, not {start}"),
+            Some(size),
+        );
     }
     if let Some(t) = total {
         let need = t - start;
+        let reserved = store::reserved(&r.dir, Some(&name));
         if let Ok((free, _)) = (r.space)(&r.dir) {
+            let free = free.saturating_sub(reserved);
             if free < need {
                 return no_space(need, free);
             }
         }
     }
-    let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(8);
-    let (dir, space) = (r.dir.clone(), r.space.clone());
-    let writer =
-        tokio::task::spawn_blocking(move || write_part(file, rx, dir, space, total, start));
+    let (tx, rx) = tokio::sync::mpsc::channel::<Chunk>(8);
+    let (dir, space, n) = (r.dir.clone(), r.space.clone(), name.clone());
+    let writer = tokio::task::spawn_blocking(move || {
+        write_part(file, rx, dir, n, space, total, start, guard)
+    });
     let mut body = body;
     let mut at = start;
     let mut stopped: Option<Response> = None;
@@ -742,7 +894,10 @@ async fn upload(
     loop {
         let frame = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await;
         let data = match frame {
-            None => break,
+            None => {
+                let _ = tx.send(Chunk::End).await;
+                break;
+            }
             Some(Err(e)) => {
                 tracing::info!("media: upload of {name} interrupted at byte {at}: {e}");
                 stopped = Some(err(
@@ -768,7 +923,7 @@ async fn upload(
             stopped = Some(too_large(r.max_size));
             break;
         }
-        if tx.send(data).await.is_err() {
+        if tx.send(Chunk::Data(data)).await.is_err() {
             break; // the writer stopped; its error is below
         }
         if touched.elapsed() >= TOUCH_EVERY {
@@ -777,9 +932,12 @@ async fn upload(
         }
     }
     drop(tx);
-    let size = match writer.await {
-        Ok(Ok(n)) => n,
+    let w = match writer.await {
+        Ok(Ok(w)) => w,
         Ok(Err(WriteEnd::NoSpace { need, free })) => return no_space(need, free),
+        Ok(Err(WriteEnd::Io(e))) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return conflict("exists", &format!("{name} exists: delete it first"), None)
+        }
         Ok(Err(WriteEnd::Io(e))) => return r.io_error(&name, &e),
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
@@ -787,42 +945,21 @@ async fn upload(
         // What arrived stays in the .part: the client continues from `HEAD`'s offset.
         return resp;
     }
-    if total.is_some_and(|t| size < t) {
-        return Json(json!({ "complete": false, "offset": size })).into_response();
+    if w.finished {
+        tracing::info!("media: uploaded {name} ({} bytes)", w.size);
+        return (
+            StatusCode::CREATED,
+            Json(json!({ "complete": true, "name": name, "size": w.size })),
+        )
+            .into_response();
     }
-    if total.is_some_and(|t| size > t) {
+    if total.is_some_and(|t| w.size > t) {
         return err(
             StatusCode::BAD_REQUEST,
             "the upload is longer than announced",
         );
     }
-    let (dir, n) = (r.dir.clone(), name.clone());
-    let done = blocking(move || -> io::Result<()> {
-        if store::exists(&dir, &n) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{n} exists"),
-            ));
-        }
-        std::fs::rename(dir.join(format!("{n}{}", store::PART)), dir.join(&n))
-    })
-    .await;
-    match done {
-        Ok(Ok(())) => {
-            tracing::info!("media: uploaded {name} ({size} bytes)");
-            (
-                StatusCode::CREATED,
-                Json(json!({ "complete": true, "name": name, "size": size })),
-            )
-                .into_response()
-        }
-        Ok(Err(e)) if e.kind() == io::ErrorKind::AlreadyExists => err(
-            StatusCode::CONFLICT,
-            &format!("{name} exists: delete it first"),
-        ),
-        Ok(Err(e)) => r.io_error(&name, &e),
-        Err(resp) => resp,
-    }
+    Json(json!({ "complete": false, "offset": w.size })).into_response()
 }
 
 /// `unkvm doctor` lines.

@@ -66,8 +66,14 @@ fn fake_lun(dir: &Path, forced_eject: bool) -> PathBuf {
 
 /// What the kernel refuses: `cdrom` and `ro` while a file is attached, closing the file while
 /// the host has locked the medium (`locked`), except through `forced_eject`. A newline in
-/// `file` closes it; `forced_eject` closes it.
+/// `file` closes it; `forced_eject` closes it. A `/proc/self/fd/N` written to `file` is opened
+/// as the kernel does (in the writer's process) and shown as the real path, as `d_path` does;
+/// `log` gets every value written to `file`.
 fn kernel_writer(locked: Arc<AtomicBool>) -> lun::WriteFn {
+    kernel_writer_log(locked, Arc::new(Mutex::new(Vec::new())))
+}
+
+fn kernel_writer_log(locked: Arc<AtomicBool>, log: Arc<Mutex<Vec<String>>>) -> lun::WriteFn {
     Arc::new(move |p: &Path, v: &[u8]| {
         let attr = p.file_name().unwrap().to_str().unwrap().to_string();
         let lun = p.parent().unwrap();
@@ -79,10 +85,18 @@ fn kernel_writer(locked: Arc<AtomicBool>) -> lun::WriteFn {
         match attr.as_str() {
             "cdrom" | "ro" if open => busy(),
             "file" if open && locked.load(Ordering::SeqCst) => busy(),
-            "file" => std::fs::write(
-                p,
-                String::from_utf8_lossy(v).trim_end_matches('\n').as_bytes(),
-            ),
+            "file" => {
+                let v = String::from_utf8_lossy(v)
+                    .trim_end_matches('\n')
+                    .to_string();
+                log.lock().unwrap().push(v.clone());
+                let real = if v.starts_with("/proc/self/fd/") {
+                    std::fs::read_link(&v)?.display().to_string()
+                } else {
+                    v
+                };
+                std::fs::write(p, real)
+            }
             "forced_eject" => std::fs::write(lun.join("file"), ""),
             _ => std::fs::write(p, v),
         }
@@ -364,16 +378,22 @@ struct Rig {
     cookie: String,
     read_only: Arc<AtomicBool>,
     free: Arc<AtomicU64>,
+    file_writes: Arc<Mutex<Vec<String>>>,
 }
 
 async fn rig_with(max_size: u64) -> Rig {
+    rig_opts(max_size, PART_TTL).await
+}
+
+async fn rig_opts(max_size: u64, part_ttl: Duration) -> Rig {
     let t = tempfile::tempdir().unwrap();
     let dir = t.path().join("iso");
     std::fs::create_dir(&dir).unwrap();
     let dir = dir.canonicalize().unwrap();
+    let file_writes = Arc::new(Mutex::new(Vec::new()));
     let lun = Lun::with_writer(
         fake_lun(t.path(), true),
-        kernel_writer(Arc::new(AtomicBool::new(false))),
+        kernel_writer_log(Arc::new(AtomicBool::new(false)), file_writes.clone()),
     );
     let read_only = Arc::new(AtomicBool::new(false));
     let free = Arc::new(AtomicU64::new(u64::MAX / 2));
@@ -384,6 +404,7 @@ async fn rig_with(max_size: u64) -> Rig {
         max_size,
         Arc::new(move |_: &Path| ro.load(Ordering::SeqCst)),
         Arc::new(move |_: &Path| Ok((fr.load(Ordering::SeqCst), 1 << 40))),
+        part_ttl,
     );
     let cheap = argon2::Params::new(256, 1, 1, None).unwrap();
     let auth = Auth::with_params(
@@ -423,6 +444,7 @@ async fn rig_with(max_size: u64) -> Rig {
         cookie,
         read_only,
         free,
+        file_writes,
     }
 }
 
@@ -480,6 +502,15 @@ impl Rig {
         if let Some(r) = range {
             b = b.header(header::CONTENT_RANGE, r);
         }
+        self.send(b.body(Body::from(body.to_vec())).unwrap()).await
+    }
+
+    async fn put_fp(&self, name: &str, body: &[u8], range: &str, fp: &str) -> Resp {
+        let b = self
+            .req("PUT", &format!("/api/media/images/{name}"))
+            .header(header::CONTENT_LENGTH, body.len())
+            .header(header::CONTENT_RANGE, range)
+            .header(FINGERPRINT, fp);
         self.send(b.body(Body::from(body.to_vec())).unwrap()).await
     }
 
@@ -823,4 +854,210 @@ async fn unavailable_says_why() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+// ---- resume only of the same file ----
+
+#[tokio::test]
+async fn a_resume_must_be_of_the_same_file() {
+    let r = rig().await;
+    let res = r
+        .put_fp("a.iso", b"0123", "bytes 0-3/10", "10-1700-abc")
+        .await;
+    assert_eq!(res.json, json!({ "complete": false, "offset": 4 }));
+    let h = r.head("a.iso").await;
+    assert_eq!(h.headers["upload-offset"], "4");
+    assert_eq!(h.headers["upload-total"], "10");
+    assert_eq!(h.headers[FINGERPRINT], "10-1700-abc");
+    // Another file of the same name: another fingerprint, or another size.
+    for (range, fp) in [
+        ("bytes 4-5/10", "10-1700-xyz"),
+        ("bytes 4-5/12", "10-1700-abc"),
+    ] {
+        let res = r.put_fp("a.iso", b"45", range, fp).await;
+        assert_eq!(res.status, StatusCode::CONFLICT, "{range} {fp}");
+        assert_eq!(res.json["code"], "mismatch");
+        assert!(res.json["error"].as_str().unwrap().contains("another file"));
+    }
+    // No fingerprint at all is not the same either.
+    let res = r.put("a.iso", b"45", Some("bytes 4-5/10")).await;
+    assert_eq!(res.json["code"], "mismatch");
+    assert_eq!(std::fs::read(r.dir.join("a.iso.part")).unwrap(), b"0123");
+    // The same file continues and finishes; its record stays with the image.
+    let res = r
+        .put_fp("a.iso", b"456789", "bytes 4-9/10", "10-1700-abc")
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json);
+    let h = r.head("a.iso").await;
+    assert_eq!(h.headers["upload-complete"], "1");
+    assert_eq!(h.headers[FINGERPRINT], "10-1700-abc");
+    // The record is hidden: never listed.
+    let s = r.get().await;
+    assert_eq!(s["images"].as_array().unwrap().len(), 1);
+    // Starting over replaces the record.
+    r.put_fp("b.iso", b"xx", "bytes 0-1/4", "4-1-aa").await;
+    let res = r.put_fp("b.iso", b"yy", "bytes 0-1/6", "6-1-bb").await;
+    assert_eq!(res.json["offset"], 2);
+    assert_eq!(r.head("b.iso").await.headers["upload-total"], "6");
+    // Deleting removes the record too.
+    assert_eq!(r.delete("a.iso").await.status, StatusCode::NO_CONTENT);
+    assert!(!r.dir.join(store::meta_name("a.iso")).exists());
+    // An image copied in by hand has no record: HEAD says complete without a fingerprint.
+    std::fs::write(r.dir.join("hand.iso"), b"data").unwrap();
+    let h = r.head("hand.iso").await;
+    assert_eq!(h.headers["upload-complete"], "1");
+    assert!(h.headers.get(FINGERPRINT).is_none());
+}
+
+#[tokio::test]
+async fn a_resume_without_an_upload_creates_nothing() {
+    let r = rig().await;
+    let res = r.put_fp("c.iso", b"45", "bytes 4-5/10", "x").await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert_eq!(res.json["code"], "no_upload");
+    assert_eq!(res.json["offset"], 0);
+    assert!(!r.dir.join("c.iso.part").exists());
+    assert!(!r.dir.join(store::meta_name("c.iso")).exists());
+}
+
+// ---- insert by descriptor ----
+
+#[tokio::test]
+async fn insert_hands_the_kernel_the_checked_descriptor() {
+    let r = rig().await;
+    std::fs::write(r.dir.join("a.iso"), b"data").unwrap();
+    let res = r
+        .post("/api/media/insert", json!({ "name": "a.iso" }))
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{:?}", res.json);
+    let writes = r.file_writes.lock().unwrap().clone();
+    let last = writes.last().unwrap();
+    assert!(last.starts_with("/proc/self/fd/"), "{last}");
+    // The kernel shows the real path, which is the image's.
+    assert_eq!(r.lun.file().unwrap(), r.dir.join("a.iso"));
+    assert_eq!(res.json["inserted"]["name"], "a.iso");
+    // A file with another hard link is refused.
+    r.post("/api/media/eject", json!({})).await;
+    std::fs::hard_link(r.dir.join("a.iso"), r._t.path().join("elsewhere")).unwrap();
+    let res = r
+        .post("/api/media/insert", json!({ "name": "a.iso" }))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    assert!(res.json["error"].as_str().unwrap().contains("hard link"));
+    assert_eq!(r.lun.file(), None);
+}
+
+// ---- abandoned uploads ----
+
+fn age(p: &Path, secs: u64) {
+    let f = std::fs::File::options().write(true).open(p).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn old_unfinished_uploads_expire_but_not_while_written() {
+    let r = rig_opts(0, Duration::from_secs(3600)).await;
+    r.put_fp("old.iso", b"ab", "bytes 0-1/10", "o").await;
+    r.put_fp("new.iso", b"ab", "bytes 0-1/10", "n").await;
+    age(&r.dir.join("old.iso.part"), 7200);
+    // One being written right now, also old.
+    let (tx, body) = chan_body();
+    let req = r
+        .req("PUT", "/api/media/images/busy.iso")
+        .header(header::CONTENT_RANGE, "bytes 0-9/10")
+        .body(body)
+        .unwrap();
+    let app = r.app.clone();
+    let task = tokio::spawn(async move { app.oneshot(req).await.unwrap().status() });
+    tx.send(Ok(Bytes::from_static(b"abc"))).await.unwrap();
+    while !r.dir.join("busy.iso.part").exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    age(&r.dir.join("busy.iso.part"), 7200);
+    let s = r.get().await;
+    let names: Vec<&str> = s["partial"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["busy.iso", "new.iso"]);
+    assert!(!r.dir.join("old.iso.part").exists());
+    assert!(!r.dir.join(store::meta_name("old.iso")).exists());
+    tx.send(Ok(Bytes::from_static(b"defghij"))).await.unwrap();
+    drop(tx);
+    assert_eq!(task.await.unwrap(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn unfinished_uploads_count_against_the_free_space() {
+    let r = rig().await;
+    r.put_fp("a.iso", &[0u8; 40], "bytes 0-39/100", "a").await;
+    r.free.store(100, Ordering::SeqCst);
+    assert_eq!(r.get().await["reserved"], 60);
+    // 100 free, 60 promised to a.iso: 50 more does not fit, 40 does.
+    let res = r.put("b.iso", &[0u8; 50], None).await;
+    assert_eq!(res.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(
+        r.put("b.iso", &[0u8; 40], None).await.status,
+        StatusCode::CREATED
+    );
+    // a.iso itself may use what is promised to it.
+    let res = r.put_fp("a.iso", &[0u8; 60], "bytes 40-99/100", "a").await;
+    assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.json);
+}
+
+// ---- the writer holds the name ----
+
+#[test]
+fn the_writer_keeps_the_name_busy_until_it_is_done() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().canonicalize().unwrap();
+    let m = Media::ready_with(
+        dir.clone(),
+        Lun::new(t.path().join("lun")),
+        0,
+        Arc::new(|_: &Path| false),
+        Arc::new(|_: &Path| Ok((u64::MAX / 2, 1 << 40))),
+        PART_TTL,
+    );
+    let busy = |m: &Media| match &*m.0 {
+        Ok(r) => lock(&r.uploads).contains("w.iso"),
+        Err(_) => false,
+    };
+    if let Ok(r) = &*m.0 {
+        lock(&r.uploads).insert("w.iso".into());
+    }
+    let guard = UploadGuard {
+        media: m.clone(),
+        name: "w.iso".into(),
+    };
+    let f = store::open_part(&dir, "w.iso", true).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let d = dir.clone();
+    let th = std::thread::spawn(move || {
+        write_part(
+            f,
+            rx,
+            d,
+            "w.iso".into(),
+            Arc::new(|_: &Path| Ok((u64::MAX / 2, 1 << 40))),
+            Some(4),
+            0,
+            guard,
+        )
+    });
+    tx.blocking_send(Chunk::Data(Bytes::from_static(b"ab")))
+        .unwrap();
+    // The request side is gone (as when the client disconnects); the writer still runs.
+    assert!(busy(&m));
+    tx.blocking_send(Chunk::Data(Bytes::from_static(b"cd")))
+        .unwrap();
+    tx.blocking_send(Chunk::End).unwrap();
+    drop(tx);
+    let w = th.join().unwrap().ok().unwrap();
+    assert!(w.finished);
+    assert!(!busy(&m));
+    assert_eq!(std::fs::read(dir.join("w.iso")).unwrap(), b"abcd");
 }

@@ -30,7 +30,7 @@ export interface MediaStatus {
 
 type Req = (input: string, init?: RequestInit) => Promise<Response>;
 
-export const MAX_NAME = 250;
+export const MAX_NAME = 249;
 const EXT = /\.(iso|img)$/i;
 
 /** Why `name` cannot be an image's name, or null (the device checks the same). */
@@ -115,25 +115,43 @@ export async function deleteImage(req: Req, name: string): Promise<void> {
 
 // ---- upload -----------------------------------------------------------------------------------
 
+/** What the device has of an upload: from `HEAD /api/media/images/{name}`. */
+export interface Remote {
+  /** Bytes of the `.part`, or of the finished image when `complete`. */
+  offset: number;
+  complete: boolean;
+  /** What the upload declared when it began, when the device has a record. */
+  total: number | null;
+  fingerprint: string | null;
+}
+
+/** An HTTP refusal of the HEAD. */
+export class HttpError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
 /** What one PUT ended with. */
 export type PutResult =
   | { kind: 'done' }
   | { kind: 'partial'; offset: number }
   /** The connection dropped (or timed out): try again from the device's offset. */
   | { kind: 'network' }
-  /** The device refused; `offset` when it says where the upload is. */
-  | { kind: 'refused'; status: number; error: string; offset?: number };
+  /** The device refused; `code` and `offset` when it says (409: exists, mismatch, no_upload, offset). */
+  | { kind: 'refused'; status: number; error: string; code?: string; offset?: number };
 
 export interface UploadDeps {
-  /** The bytes the device has of `name` (its `.part`), and whether the image is finished. */
-  offset(name: string): Promise<{ offset: number; complete: boolean }>;
-  /** Send `blob` (the file from `offset` on) as `bytes offset-(total-1)/total`. `progress` gets the bytes of this request sent. */
-  put(name: string, blob: Blob, offset: number, total: number, progress: (sent: number) => void, signal: AbortSignal): Promise<PutResult>;
+  /** What the device has of `name`. Throws {@link HttpError} on a refusal, anything else when it cannot be reached. */
+  offset(name: string): Promise<Remote>;
+  /** Send `blob` (the file from `offset` on) as `bytes offset-(total-1)/total` with the file's fingerprint. `progress` gets the bytes of this request sent. */
+  put(name: string, blob: Blob, offset: number, total: number, fingerprint: string, progress: (sent: number) => void, signal: AbortSignal): Promise<PutResult>;
   sleep(ms: number, signal: AbortSignal): Promise<void>;
 }
 
 export interface UploadView {
-  phase: 'idle' | 'sending' | 'retrying' | 'done' | 'failed' | 'cancelled';
+  /** `conflict`: the device holds an unfinished upload of another file under this name; start over or cancel. */
+  phase: 'idle' | 'sending' | 'retrying' | 'done' | 'failed' | 'cancelled' | 'conflict';
   name: string;
   sent: number;
   total: number;
@@ -144,18 +162,41 @@ export interface UploadView {
 export const RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
 /** Tries after a dropped connection before giving up. */
 export const MAX_RETRIES = 30;
+/** Bytes of the file's start that go into its fingerprint. */
+export const FINGERPRINT_BYTES = 1024 * 1024;
+
+const LOGGED_OUT = 'Not logged in any more: log in again, then choose the same file to continue.';
 
 /**
- * Upload `file` as `name`, continuing what the device already has (a `.part` from an earlier try
- * or another page) and again after every dropped connection, until done, refused, cancelled or
- * {@link MAX_RETRIES} drops in a row without progress.
+ * The file's fingerprint, so a resume continues only the same file: size, last change and the
+ * SHA-256 of its first MiB (without WebCrypto, size and last change only).
+ */
+export async function fingerprintOf(file: Blob & { lastModified?: number }, subtle: SubtleCrypto | null = globalThis.crypto?.subtle ?? null): Promise<string> {
+  const base = `${file.size}-${file.lastModified ?? 0}`;
+  if (!subtle) return base;
+  try {
+    const head = await file.slice(0, FINGERPRINT_BYTES).arrayBuffer();
+    const d = new Uint8Array(await subtle.digest('SHA-256', head));
+    return `${base}-${Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  } catch {
+    return base;
+  }
+}
+
+/**
+ * Upload `file` as `name`, continuing what the device already has of the same file (same size
+ * and fingerprint; a `.part` from an earlier try or another page) and again after every dropped
+ * connection, until done, refused, cancelled or {@link MAX_RETRIES} drops in a row without
+ * progress. An unfinished upload of another file ends in `conflict`; `restart` starts over.
  */
 export async function upload(
   deps: UploadDeps,
   file: Blob,
   name: string,
+  fingerprint: string,
   onView: (v: UploadView) => void,
   signal: AbortSignal,
+  opts: { restart?: boolean } = {},
 ): Promise<UploadView> {
   const total = file.size;
   let view: UploadView = { phase: 'sending', name, sent: 0, total, message: '' };
@@ -164,45 +205,68 @@ export async function upload(
     onView(view);
     return view;
   };
+  const wait = (n: number) => deps.sleep(RETRY_MS[Math.min(n - 1, RETRY_MS.length - 1)], signal).catch(() => {});
+  const mismatch = `The device holds an unfinished upload of another file named ${name}: start it over, or cancel.`;
+  const exists = `${name} exists on the device: delete it first.`;
+  let restart = !!opts.restart;
   let drops = 0;
+  let partials = 0;
   for (;;) {
     if (signal.aborted) return show({ phase: 'cancelled', message: 'Upload cancelled; choose the same file again to continue it.' });
-    let at: { offset: number; complete: boolean };
+    let at: Remote | null = null;
     try {
       at = await deps.offset(name);
-    } catch {
-      at = { offset: -1, complete: false };
+    } catch (e) {
+      if (e instanceof HttpError && (e.status === 401 || e.status === 403)) return show({ phase: 'failed', message: LOGGED_OUT });
+      if (e instanceof HttpError && e.status < 500) return show({ phase: 'failed', message: `The device refused: ${e.message}.` });
     }
-    if (at.offset < 0) {
+    if (!at) {
       // The device did not answer: a dropped network, the same as a dropped PUT.
       if (++drops > MAX_RETRIES) return show({ phase: 'failed', message: 'The device stopped answering; choose the same file again to continue.' });
       show({ phase: 'retrying', message: 'Connection lost, trying again…' });
-      await deps.sleep(RETRY_MS[Math.min(drops - 1, RETRY_MS.length - 1)], signal).catch(() => {});
+      await wait(drops);
       continue;
     }
     if (at.complete) {
-      if (at.offset === total) return show({ phase: 'done', sent: total, message: `${name} is uploaded.` });
-      return show({ phase: 'failed', message: `${name} exists on the device: delete it first.` });
+      // Only this very file counts as uploaded; anything else of that name is in the way.
+      if (at.offset === total && at.total === total && at.fingerprint === fingerprint) return show({ phase: 'done', sent: total, message: `${name} is uploaded.` });
+      return show({ phase: 'failed', message: exists });
     }
-    if (at.offset > total) return show({ phase: 'failed', message: `The device has more of ${name} than this file holds: delete the unfinished upload first.` });
-    const from = at.offset;
+    let from = at.offset;
+    if (restart) from = 0;
+    else if (from > 0 && (at.total !== total || at.fingerprint !== fingerprint)) return show({ phase: 'conflict', message: mismatch });
     show({ phase: 'sending', sent: from, message: from > 0 ? `Continuing at ${sizeText(from)}` : '' });
-    const r = await deps.put(name, file.slice(from), from, total, (n) => show({ sent: from + n }), signal);
+    const r = await deps.put(name, file.slice(from), from, total, fingerprint, (n) => show({ sent: from + n }), signal);
     if (r.kind === 'done') return show({ phase: 'done', sent: total, message: `${name} is uploaded.` });
+    restart = false;
     if (r.kind === 'partial') {
+      // The body ended early without an error: go on, but not in a tight loop.
       drops = 0;
+      if (++partials > MAX_RETRIES) return show({ phase: 'failed', message: 'The device keeps taking only part of the file; choose it again to continue.' });
+      await wait(partials);
       continue;
     }
     if (r.kind === 'refused') {
+      if (r.status === 401 || r.status === 403) return show({ phase: 'failed', message: LOGGED_OUT });
+      if (r.status === 409 && r.code === 'mismatch') return show({ phase: 'conflict', message: mismatch });
+      if (r.status === 409 && r.code === 'exists') return show({ phase: 'failed', message: exists });
+      if (r.status === 409 && r.code === 'no_upload') {
+        restart = true;
+        continue;
+      }
       // Somebody else moved the upload on: continue from where it is.
-      if (r.status === 409 && r.offset !== undefined) continue;
+      if (r.status === 409 && r.code === 'offset') {
+        if (++drops > MAX_RETRIES) return show({ phase: 'failed', message: r.error });
+        await wait(drops);
+        continue;
+      }
       return show({ phase: 'failed', message: r.error });
     }
     if (signal.aborted) continue;
     if (view.sent > from) drops = 0;
     if (++drops > MAX_RETRIES) return show({ phase: 'failed', message: 'The connection keeps dropping; choose the same file again to continue.' });
     show({ phase: 'retrying', message: 'Connection lost, continuing…' });
-    await deps.sleep(RETRY_MS[Math.min(drops - 1, RETRY_MS.length - 1)], signal).catch(() => {});
+    await wait(drops);
   }
 }
 
@@ -212,16 +276,23 @@ export function browserUploadDeps(): UploadDeps {
   return {
     async offset(name) {
       const r = await fetch(url(name), { method: 'HEAD', credentials: 'same-origin', cache: 'no-store' });
-      if (r.status === 404) return { offset: 0, complete: false };
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return { offset: Number(r.headers.get('upload-offset') ?? 0), complete: r.headers.get('upload-complete') === '1' };
+      if (r.status === 404) return { offset: 0, complete: false, total: null, fingerprint: null };
+      if (!r.ok) throw new HttpError(r.status);
+      const t = r.headers.get('upload-total');
+      return {
+        offset: Number(r.headers.get('upload-offset') ?? 0),
+        complete: r.headers.get('upload-complete') === '1',
+        total: t === null ? null : Number(t),
+        fingerprint: r.headers.get('upload-fingerprint'),
+      };
     },
-    put(name, blob, offset, total, progress, signal) {
+    put(name, blob, offset, total, fingerprint, progress, signal) {
       return new Promise<PutResult>((resolve) => {
         const x = new XMLHttpRequest();
         x.open('PUT', url(name));
         x.withCredentials = true;
         x.setRequestHeader('Content-Type', 'application/octet-stream');
+        x.setRequestHeader('Upload-Fingerprint', fingerprint);
         if (total > 0) x.setRequestHeader('Content-Range', `bytes ${offset}-${total - 1}/${total}`);
         x.upload.onprogress = (e) => progress(e.loaded);
         const done = () => signal.removeEventListener('abort', abort);
@@ -233,7 +304,7 @@ export function browserUploadDeps(): UploadDeps {
         };
         x.onload = () => {
           done();
-          let j: { error?: string; offset?: number; complete?: boolean } = {};
+          let j: { error?: string; code?: string; offset?: number | null; complete?: boolean } = {};
           try {
             j = JSON.parse(x.responseText || '{}');
           } catch {
@@ -244,18 +315,22 @@ export function browserUploadDeps(): UploadDeps {
           // The body broke on the device's side: what arrived is kept, try again.
           else if (x.status === 400 && /interrupted/.test(j.error ?? '')) resolve({ kind: 'network' });
           else if (x.status >= 500 && x.status !== 507) resolve({ kind: 'network' });
-          else resolve({ kind: 'refused', status: x.status, error: j.error ?? `HTTP ${x.status}`, offset: j.offset });
+          else resolve({ kind: 'refused', status: x.status, error: j.error ?? `HTTP ${x.status}`, code: j.code, offset: j.offset ?? undefined });
         };
         x.send(blob);
       });
     },
     sleep(ms, signal) {
       return new Promise((resolve, reject) => {
-        const t = setTimeout(resolve, ms);
-        signal.addEventListener('abort', () => {
+        const onAbort = () => {
           clearTimeout(t);
           reject(new Error('aborted'));
-        });
+        };
+        const t = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        signal.addEventListener('abort', onAbort, { once: true });
       });
     },
   };

@@ -12,6 +12,7 @@
     browserUploadDeps,
     dateText,
     deleteImage,
+    fingerprintOf,
     ejectImage,
     fetchMedia,
     insertImage,
@@ -50,6 +51,8 @@
   let up = $state<UploadView | null>(null);
   let picker = $state<HTMLInputElement>();
   let abort: AbortController | null = null;
+  /** The file being uploaded (kept while a conflict waits for an answer). */
+  let pending: { file: File; name: string; fingerprint: string } | null = null;
 
   const inserted = $derived(st?.inserted ?? null);
   const uploading = $derived(up !== null && (up.phase === 'sending' || up.phase === 'retrying'));
@@ -103,12 +106,26 @@
       error = `${file.name} is larger than the limit of ${sizeText(st.max_size)}.`;
       return;
     }
+    pending = { file, name, fingerprint: await fingerprintOf(file) };
+    await send(false);
+  }
+
+  /** Upload the picked file; `restart` starts over an unfinished upload of another file. */
+  async function send(restart: boolean) {
+    if (!pending) return;
+    const { file, name, fingerprint } = pending;
     abort = new AbortController();
     up = { phase: 'sending', name, sent: 0, total: file.size, message: '' };
-    const v = await upload(deps ?? browserUploadDeps(), file, name, (x) => (up = x), abort.signal);
+    const v = await upload(deps ?? browserUploadDeps(), file, name, fingerprint, (x) => (up = x), abort.signal, { restart });
     abort = null;
     up = v;
+    if (v.phase !== 'conflict') pending = null;
     await refresh();
+  }
+
+  function dropConflict() {
+    pending = null;
+    up = null;
   }
 
   onMount(() => {
@@ -201,7 +218,13 @@
         {#if uploading}
           <progress max="100" value={pct} aria-label={`Uploading ${up.name}`}></progress>
         {/if}
-        {#if up.message}<p class:err={up.phase === 'failed'} class:ok={up.phase === 'done'} class="why" role="status">{up.message}</p>{/if}
+        {#if up.message}<p class:err={up.phase === 'failed' || up.phase === 'conflict'} class:ok={up.phase === 'done'} class="why" role="status">{up.message}</p>{/if}
+        {#if up.phase === 'conflict'}
+          <div class="actions">
+            <button type="button" class="text" onclick={dropConflict} data-testid="media-conflict-cancel">Cancel</button>
+            <button type="button" class="text danger" onclick={() => void send(true)} data-testid="media-restart">Start over</button>
+          </div>
+        {/if}
       </div>
     {/if}
 

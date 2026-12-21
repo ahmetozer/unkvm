@@ -13,8 +13,9 @@ use std::path::Path;
 
 /// Image extensions (case-insensitive).
 pub const EXTENSIONS: [&str; 2] = ["iso", "img"];
-/// Longest name: 255 (the file system's limit) minus the `.part` of an upload in progress.
-pub const MAX_NAME: usize = 250;
+/// Longest name: 255 (the file system's limit) minus the dot and `.meta` of the upload record
+/// ([`meta_name`]); the `.part` of an upload in progress fits too.
+pub const MAX_NAME: usize = 249;
 /// The suffix of an upload in progress.
 pub const PART: &str = ".part";
 
@@ -98,26 +99,34 @@ fn nofollow_err(e: io::Error, name: &str) -> io::Error {
     }
 }
 
-/// Open the image `name` (checked) in `dir` for reading: no symlink, a regular file.
+/// Open the image `name` (checked) in `dir` for reading: no symlink, a regular file with no
+/// other hard link (a link could make a file from elsewhere look like one of `dir`).
 pub fn open_image(dir: &Path, name: &str) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(dir.join(name))
         .map_err(|e| nofollow_err(e, name))?;
-    if !f.metadata()?.file_type().is_file() {
+    let md = f.metadata()?;
+    if !md.file_type().is_file() {
         return Err(not_regular(name));
+    }
+    if md.nlink() > 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name} has other hard links; only plain files are inserted"),
+        ));
     }
     Ok(f)
 }
 
-/// Open (create) the upload `<name>.part` for writing: no symlink, a regular file. `fresh`
-/// truncates it.
+/// Open the upload `<name>.part` for writing: no symlink, a regular file. `fresh` creates it
+/// (or empties it); otherwise it must exist (`NotFound`).
 pub fn open_part(dir: &Path, name: &str, fresh: bool) -> io::Result<File> {
     let part = format!("{name}{PART}");
     let f = OpenOptions::new()
         .write(true)
-        .create(true)
+        .create(fresh)
         .truncate(false)
         .mode(0o644)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
@@ -133,6 +142,159 @@ pub fn open_part(dir: &Path, name: &str, fresh: bool) -> io::Result<File> {
     let mut f = f;
     io::Seek::seek(&mut f, io::SeekFrom::End(0))?;
     Ok(f)
+}
+
+/// The record of an upload, `.<name>.meta` beside the image: hidden (never listed, never a
+/// valid image name), kept with the finished image so a later upload of the same name can tell
+/// whether it is the same file.
+pub fn meta_name(name: &str) -> String {
+    format!(".{name}.meta")
+}
+
+/// What the uploader declared when the upload began.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Meta {
+    /// The image's size, bytes.
+    pub total: u64,
+    /// The client's fingerprint of the file (opaque); `None` when it gave none.
+    pub fingerprint: Option<String>,
+}
+
+/// Whether a client fingerprint is acceptable: 1 to 128 of `[A-Za-z0-9._:-]`.
+pub fn fingerprint_ok(f: &str) -> bool {
+    !f.is_empty()
+        && f.len() <= 128
+        && f.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+
+/// The upload record of `name`; `None` when there is none or it cannot be read.
+pub fn read_meta(dir: &Path, name: &str) -> Option<Meta> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(dir.join(meta_name(name)))
+        .ok()?;
+    if !f.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    serde_json::from_reader(io::Read::take(f, 4096)).ok()
+}
+
+/// Write the upload record of `name` (replacing it).
+pub fn write_meta(dir: &Path, name: &str, m: &Meta) -> io::Result<()> {
+    let p = dir.join(meta_name(name));
+    remove_regular(&p)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&p)?;
+    io::Write::write_all(&mut f, serde_json::to_string(m)?.as_bytes())
+}
+
+/// Remove `p` when it is a regular file; nothing when it is missing. Never follows a symlink;
+/// a symlink or directory there is an error.
+pub fn remove_regular(p: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(p) {
+        Ok(md) if md.file_type().is_file() => std::fs::remove_file(p).map(|()| true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is not a regular file",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Remove unfinished uploads not written for `max_age`, with their records, except those in
+/// `busy`. Returns the names removed.
+pub fn expire_parts(
+    dir: &Path,
+    max_age: std::time::Duration,
+    busy: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let Ok((_, partial)) = list(dir) else {
+        return Vec::new();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let mut gone = Vec::new();
+    for p in partial {
+        if busy.contains(&p.name) || now - p.mtime < max_age.as_secs() as i64 {
+            continue;
+        }
+        if remove_regular(&dir.join(format!("{}{PART}", p.name))).unwrap_or(false) {
+            if !exists(dir, &p.name) {
+                let _ = remove_regular(&dir.join(meta_name(&p.name)));
+            }
+            gone.push(p.name);
+        }
+    }
+    gone
+}
+
+/// Bytes the unfinished uploads other than `except` still need to complete (their declared
+/// total minus what they have): space already promised.
+pub fn reserved(dir: &Path, except: Option<&str>) -> u64 {
+    let Ok((_, partial)) = list(dir) else {
+        return 0;
+    };
+    partial
+        .iter()
+        .filter(|p| Some(p.name.as_str()) != except)
+        .filter_map(|p| Some(read_meta(dir, &p.name)?.total.saturating_sub(p.size)))
+        .sum()
+}
+
+/// Rename `from` to `to` in `dir`, failing with `AlreadyExists` when `to` exists:
+/// `renameat2(RENAME_NOREPLACE)`, or a check and `rename` where the kernel or file system does
+/// not have it.
+pub fn rename_noreplace(dir: &Path, from: &str, to: &str) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |n: &str| {
+        std::ffi::CString::new(dir.join(n).as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    };
+    let (a, b) = (c(from)?, c(to)?);
+    const RENAME_NOREPLACE: libc::c_uint = 1;
+    // SAFETY: valid C strings; AT_FDCWD with absolute paths.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EEXIST) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{to} exists"),
+        )),
+        Some(libc::EINVAL) | Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) => {
+            if exists(dir, to) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{to} exists"),
+                ));
+            }
+            std::fs::rename(dir.join(from), dir.join(to))
+        }
+        _ => Err(e),
+    }
 }
 
 /// Whether something (anything, a symlink too) has this name in `dir`.
