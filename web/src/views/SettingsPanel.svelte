@@ -44,7 +44,7 @@
   import CameraSection from './CameraSection.svelte';
   import RemoteSection from './RemoteSection.svelte';
   import MediaSection from './MediaSection.svelte';
-  import { fetchMedia, type MediaStatus } from '../lib/media';
+  import { loadMedia, mediaSectionShown, type MediaStatus } from '../lib/media';
   import { remoteInfo, forget, readInfo } from '../lib/remote/keeper';
   import { revokeAll } from '../lib/remote/resume';
   import { remoteKv, request, tunnelled, type LinkKind } from '../lib/link';
@@ -134,8 +134,10 @@
   let note = $state('');
   // svelte-ignore state_referenced_locally
   let media = $state<MediaStatus | null>(initialMedia);
-  // Shown when configured; greyed with the reason when configured but unusable here.
-  const mediaShown = $derived(!!media && media.code !== 'not_configured');
+  // Shown when configured here or on the USB helper; greyed with the reason when unusable (or
+  // when the status could not be read). Asked again every 5 s until there is something to show
+  // (the section then keeps itself up to date).
+  const mediaShown = $derived(mediaSectionShown(media));
   let caState = $state<{ present: boolean; fingerprint: string | null } | null>(null);
   const apple = typeof navigator !== 'undefined' && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
   async function signOutAll(): Promise<string> {
@@ -222,9 +224,11 @@
 
   onMount(() => {
     void readInfo(remoteKv());
-    fetchMedia(request)
-      .then((m) => (media = m))
-      .catch(() => {});
+    const askMedia = () => {
+      if (!mediaShown) void loadMedia(request).then((m) => (media = m));
+    };
+    askMedia();
+    const mediaTimer = setInterval(askMedia, 5000);
     request('/api/tls', { credentials: 'same-origin', cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => (caState = j ? { present: j.ca_present === true, fingerprint: j.ca_fingerprint ?? null } : null))
@@ -247,6 +251,7 @@
     return () => {
       clearInterval(t);
       clearInterval(tr);
+      clearInterval(mediaTimer);
       window.removeEventListener('keydown', onKey, true);
       html.style.overflow = was;
       // Back to where the user was (the gear), unless that element is gone.

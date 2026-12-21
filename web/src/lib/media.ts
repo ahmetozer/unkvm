@@ -96,6 +96,42 @@ export async function fetchMedia(req: Req): Promise<MediaStatus> {
   return (await r.json()) as MediaStatus;
 }
 
+/** What the Settings panel shows when the device did not answer the status (an error, a lost connection): unavailable, with why. */
+export function unreachableStatus(message: string): MediaStatus {
+  return {
+    available: false,
+    code: 'unreachable',
+    reason: `the device did not say (${message}); trying again`,
+    read_only: false,
+    max_size: null,
+    free: null,
+    total: null,
+    images: [],
+    partial: [],
+    inserted: null,
+    uploading: [],
+  };
+}
+
+/** The status for the Settings panel; never throws: a failure becomes {@link unreachableStatus}, so the section says why instead of staying away. */
+export async function loadMedia(req: Req, timeoutMs = 15000): Promise<MediaStatus> {
+  const stop = new AbortController();
+  const t = setTimeout(() => stop.abort(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+  try {
+    return await fetchMedia((input, init) => req(input, { ...init, signal: stop.signal }));
+  } catch (e) {
+    const why = stop.signal.aborted ? `no answer within ${timeoutMs / 1000} s` : e instanceof Error ? e.message : String(e);
+    return unreachableStatus(why);
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Whether the Settings panel has a Virtual media section: whenever the status says anything but "configured nowhere" (here or on the USB helper). */
+export function mediaSectionShown(st: MediaStatus | null): boolean {
+  return !!st && st.code !== 'not_configured';
+}
+
 export async function insertImage(req: Req, name: string, mode: MediaMode): Promise<MediaStatus> {
   const r = await req('/api/media/insert', { method: 'POST', credentials: 'same-origin', headers: json, body: JSON.stringify({ name, mode }) });
   if (!r.ok) throw new Error(await errorOf(r));

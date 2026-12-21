@@ -60,6 +60,10 @@ pub const WINDOW: u64 = 256 * 1024;
 pub const MAX_REQUESTS: usize = 8;
 /// Largest response body the primary takes (the status is a few KiB).
 const RESPONSE_MAX: usize = 4 << 20;
+/// Nothing from the helper about a request for this long: the primary gives up on it (504
+/// `helper_timeout`; a page retries an upload from `HEAD`). Long enough for the helper to close
+/// an image (`fsync` on an SD card).
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 /// A long upload keeps the primary's login session alive this often.
 const TOUCH_EVERY: Duration = Duration::from_secs(30);
 /// Request headers that cross the link (the ones the media handlers read).
@@ -298,6 +302,7 @@ async fn forward(State(f): State<Arc<Forward>>, req: Request) -> Response {
     let mut answer: Option<ResponseHead> = None;
     let mut out_body: Vec<u8> = Vec::new();
     let mut touched = Instant::now();
+    let mut heard = tokio::time::Instant::now();
     loop {
         // Send what the window allows.
         while credit > 0 && !held.is_empty() && answer.is_none() {
@@ -307,26 +312,43 @@ async fn forward(State(f): State<Arc<Forward>>, req: Request) -> Response {
                 return offline("during the upload");
             }
             credit -= n as u64;
+            heard = tokio::time::Instant::now();
         }
         let want_body = !body_done && held.is_empty() && answer.is_none();
         tokio::select! {
-            r = o.rx.recv() => match r {
-                None => return offline(if answer.is_some() { "while answering" } else { "during the request" }),
-                Some(Reply::Credit(n)) => credit = credit.saturating_add(n).min(WINDOW),
-                Some(Reply::Head(h)) => answer = Some(h),
-                Some(Reply::Data(d)) => {
-                    if out_body.len() + d.len() > RESPONSE_MAX {
-                        o.done = true;
-                        return crate::auth::err(StatusCode::BAD_GATEWAY, "the USB helper's answer is too large");
+            // Only while waiting for the helper (not for a slow browser).
+            _ = tokio::time::sleep_until(heard + ANSWER_TIMEOUT), if !want_body => {
+                tracing::warn!("media: no answer from the USB helper for {} s: request given up", ANSWER_TIMEOUT.as_secs());
+                return (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Json(json!({
+                        "error": format!("the USB helper did not answer within {} s", ANSWER_TIMEOUT.as_secs()),
+                        "code": "helper_timeout",
+                    })),
+                )
+                    .into_response();
+            }
+            r = o.rx.recv() => {
+                heard = tokio::time::Instant::now();
+                match r {
+                    None => return offline(if answer.is_some() { "while answering" } else { "during the request" }),
+                    Some(Reply::Credit(n)) => credit = credit.saturating_add(n).min(WINDOW),
+                    Some(Reply::Head(h)) => answer = Some(h),
+                    Some(Reply::Data(d)) => {
+                        if out_body.len() + d.len() > RESPONSE_MAX {
+                            o.done = true;
+                            return crate::auth::err(StatusCode::BAD_GATEWAY, "the USB helper's answer is too large");
+                        }
+                        out_body.extend_from_slice(&d);
                     }
-                    out_body.extend_from_slice(&d);
+                    Some(Reply::End) => break,
                 }
-                Some(Reply::End) => break,
             },
             frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)), if want_body => {
                 match frame {
                     None => {
                         body_done = true;
+                        heard = tokio::time::Instant::now();
                         if !o.send(T_END, &[]) {
                             return offline("during the upload");
                         }

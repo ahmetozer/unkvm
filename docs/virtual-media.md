@@ -66,7 +66,8 @@ to a local drive and through the link and compares the answers).
   `helper_unsupported` ("... update unkvm on the helper"); a helper without `[media] isodir`:
   its own `not_configured` ("set [media] isodir in the helper's config"), so the section stays
   hidden as on a single device. These never wait for the helper.
-- The helper runs at most 8 requests at once (more: 503 `busy`, retried by the page).
+- The helper runs at most 8 requests at once (more: 503 `busy`, retried by the page). A request
+  the helper says nothing about for 60 s is given up with 504 `helper_timeout`.
 - Upload over the link is as over a direct connection to the primary: the page still offers no
   upload over remote access.
 
@@ -197,8 +198,11 @@ route (src/auth). Errors are `{"error": "..."}`, with a `code` where the page ac
 Settings > Virtual media (`views/MediaSection.svelte`, `lib/media.ts`): what is in the drive and
 in which mode, the CD / Flash choice for Insert, Eject, the images with size and date (the
 inserted one marked), Insert, Delete with a confirmation, unfinished uploads ("choose the same
-file to continue"), the free space, and Upload with a progress bar. The section is hidden when
-`isodir` is not set and shows only the reason when virtual media is unavailable here.
+file to continue"), the free space, and Upload with a progress bar. The section is hidden only
+when `GET /api/media` says `not_configured` (no `isodir` here, nor on the USB helper when the
+drive is the helper's); otherwise it shows the drive, or the reason when it is unavailable. When
+the status cannot be read (an error, no answer within 15 s) the section says so instead of
+staying away, and the panel asks again every 5 s until it has something to show.
 
 ## Not tested on hardware yet
 

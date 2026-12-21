@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ahmet OZER
 
 import { describe, expect, it, vi } from 'vitest';
-import { dateText, deleteImage, fingerprintOf, FINGERPRINT_BYTES, HttpError, insertImage, nameProblem, sizeText, storedName, upload, type PutResult, type UploadDeps, type UploadView } from './media';
+import { dateText, deleteImage, fingerprintOf, FINGERPRINT_BYTES, HttpError, insertImage, loadMedia, mediaSectionShown, nameProblem, sizeText, storedName, upload, type PutResult, type UploadDeps, type UploadView } from './media';
 
 describe('names', () => {
   it('accepts what the device accepts', () => {
@@ -197,5 +197,31 @@ describe('fingerprintOf', () => {
     };
     expect(await fingerprintOf(big(FINGERPRINT_BYTES + 5))).toBe(await fingerprintOf(big(FINGERPRINT_BYTES + 1)));
     expect(await fingerprintOf(big(5))).not.toBe(await fingerprintOf(big(6)));
+  });
+});
+
+describe('the Settings panel status', () => {
+  const answer = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const st = (code: string | null, available = false) => ({ available, code, reason: code, read_only: false, max_size: null, free: null, total: null, images: [], partial: [], inserted: null, uploading: [] });
+  it('shows the section for the USB helper\'s drive though nothing is configured here', async () => {
+    // A primary without [media] forwards to its helper: the helper's answers decide.
+    expect(mediaSectionShown(await loadMedia(answer(200, st(null, true))))).toBe(true);
+    for (const code of ['helper_offline', 'helper_unsupported', 'remote', 'no_gadget']) expect(mediaSectionShown(await loadMedia(answer(200, st(code))))).toBe(true);
+    // Configured nowhere (here nor on the helper): no section.
+    expect(mediaSectionShown(await loadMedia(answer(200, st('not_configured'))))).toBe(false);
+  });
+  it('a status that cannot be read shows the section with why, not nothing', async () => {
+    const bad = await loadMedia(answer(503, { error: 'the USB helper disconnected during the request', code: 'helper_offline' }));
+    expect(mediaSectionShown(bad)).toBe(true);
+    expect(bad.available).toBe(false);
+    expect(bad.reason).toContain('the USB helper disconnected');
+    const gone = await loadMedia(async () => Promise.reject(new TypeError('Failed to fetch')));
+    expect(mediaSectionShown(gone)).toBe(true);
+    expect(gone.reason).toContain('Failed to fetch');
+    expect(mediaSectionShown(null)).toBe(false);
+    // A request that never ends: given up, and the section says so.
+    const hung = await loadMedia((_i, init) => new Promise((_r, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))), 20);
+    expect(mediaSectionShown(hung)).toBe(true);
+    expect(hung.reason).toContain('no answer within');
   });
 });
