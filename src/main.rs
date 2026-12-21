@@ -10,6 +10,7 @@ mod doctor;
 mod hid;
 mod install;
 mod link;
+mod media;
 mod mic;
 mod nat;
 mod remote;
@@ -424,6 +425,12 @@ async fn main() -> anyhow::Result<()> {
         cfg.hid.otg.camera_frames = cfg.camera.frames()?;
     }
     let helper = cfg.link.is_helper();
+    // The virtual media drive only with [media] isodir set and usable, on a gadget that has a
+    // web page to drive it (a helper runs one only with server.listen). Unset: the gadget is
+    // exactly as without the feature.
+    let media_dir = media::prepare_dir(&cfg.media);
+    cfg.hid.otg.mass_storage =
+        gadget && matches!(media_dir, Some(Ok(_))) && (!helper || cfg.server.listen_set);
     // The primary's side of the link: helper tunnels, and the backend of helper functions.
     let link = (!helper && cfg.link.accept).then(|| {
         let (l, rx) = link::primary::LinkPrimary::new(&cfg.link, &plan);
@@ -631,9 +638,17 @@ async fn main() -> anyhow::Result<()> {
             vec![],
         ),
     };
+    let media = media::Media::at_start(
+        &cfg.media,
+        media_dir,
+        local.as_ref().and_then(|h| h.usb_media()),
+        gadget,
+        !helper && !plan.hid_local(),
+    );
     let mut state = web::AppState::start(&cfg, &ctrl, Some(mic))?;
     state.link = link;
     state.camera = Some(cam);
+    state.media = Some(media);
     // Ports as the engine bound them (udp_port 0 picks one). STUN leaves from the engine's
     // own UDP socket through its raw seam; without an engine, a separate socket.
     let (udp, tcp) = match &state.webrtc {

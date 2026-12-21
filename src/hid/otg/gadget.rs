@@ -5,8 +5,9 @@
 //! UDC, and removed again, with plain file operations.
 //!
 //! Layout: gadget `[hid.otg] name` (default `unkvm`), config `c.1`, `hid.usb0` boot keyboard,
-//! `hid.usb1` absolute pointer, `hid.usb2` relative (boot) pointer. All paths are under configurable roots so tests can use
-//! a temporary directory.
+//! `hid.usb1` absolute pointer, `hid.usb2` relative (boot) pointer; optionally the microphone,
+//! the camera and the virtual media drive (`mass_storage.usb0`). All paths are under
+//! configurable roots so tests can use a temporary directory.
 //!
 //! Ownership: a gadget directory is unkvm's when its configuration string is [`CONFIG_MARK`].
 //! A leftover of ours (a crashed unkvm) is removed at start; a gadget of the same name without
@@ -31,6 +32,11 @@ pub const POINTER_REL_FUNC: &str = "hid.usb2";
 pub const MIC_FUNC: &str = "uac2.usb0";
 /// The camera: a UVC function with one MJPEG format (docs/camera.md).
 pub const CAMERA_FUNC: &str = "uvc.usb0";
+/// The virtual media drive: a mass storage function with one removable LUN
+/// (docs/virtual-media.md).
+pub const MEDIA_FUNC: &str = "mass_storage.usb0";
+/// The LUN of [`MEDIA_FUNC`] (configfs makes `lun.0` with the function).
+pub const MEDIA_LUN: &str = "lun.0";
 /// The configuration string of every gadget unkvm builds; it marks the gadget as ours.
 pub const CONFIG_MARK: &str = "unkvm";
 /// Where configfs is normally mounted; `modprobe libcomposite` is only tried below it.
@@ -66,12 +72,20 @@ pub struct CameraFunction {
     pub maxpacket: u32,
 }
 
-/// A function of the composite: HID, the UAC2 microphone, the UVC camera.
+/// A mass storage function with one removable, read-only LUN, empty at start: the virtual
+/// media drive. The image is inserted at run time (`crate::media`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MassStorageFunction {
+    pub name: &'static str,
+}
+
+/// A function of the composite: HID, the UAC2 microphone, the UVC camera, mass storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Function {
     Hid(HidFunction),
     Mic(MicFunction),
     Camera(CameraFunction),
+    MassStorage(MassStorageFunction),
 }
 
 impl Function {
@@ -80,8 +94,20 @@ impl Function {
             Function::Hid(h) => h.name,
             Function::Mic(m) => m.name,
             Function::Camera(c) => c.name,
+            Function::MassStorage(m) => m.name,
         }
     }
+}
+
+/// The SCSI INQUIRY string of the virtual drive per mode: vendor (8), product (16), revision
+/// (4), as the kernel's `inquiry_string` takes it.
+pub fn media_inquiry(cdrom: bool) -> String {
+    let product = if cdrom {
+        "Virtual CD-ROM"
+    } else {
+        "Virtual Flash"
+    };
+    format!("{:<8}{:<16}{:<4}", "unkvm", product, "0100")
 }
 
 /// UAC2 attributes, written when this kernel has them (`p_*` = from the gadget to the host,
@@ -112,8 +138,8 @@ pub struct Spec {
 }
 
 /// The functions the configuration enables, in interface order: the HID functions first (their
-/// interface numbers stay 0-2), the microphone after them when `cfg.microphone`, the camera last
-/// when `cfg.camera`.
+/// interface numbers stay 0-2), the microphone after them when `cfg.microphone`, the camera
+/// when `cfg.camera`, the virtual media drive last when `cfg.mass_storage`.
 pub fn spec(cfg: &OtgConfig) -> Spec {
     let mut s = hid_spec();
     if cfg.microphone {
@@ -133,6 +159,12 @@ pub fn spec(cfg: &OtgConfig) -> Spec {
             maxpacket: crate::camera::MAXPACKET,
         }));
         s.device_class = Some((0xEF, 0x02, 0x01));
+    }
+    // Mass storage needs no interface association: the device class stays as it is.
+    if cfg.mass_storage {
+        s.functions.push(Function::MassStorage(MassStorageFunction {
+            name: MEDIA_FUNC,
+        }));
     }
     s
 }
@@ -183,6 +215,8 @@ pub struct Gadget {
     microphone: Option<Result<(), String>>,
     /// The camera function, as the microphone.
     camera: Option<Result<(), String>>,
+    /// The virtual media drive, as the microphone.
+    media: Option<Result<(), String>>,
     /// The camera's frames in the kernel's `bFrameIndex` order.
     camera_frames: Vec<crate::camera::FrameSpec>,
     /// The UDC it is bound to.
@@ -375,12 +409,11 @@ impl Gadget {
         }
         let want = spec(cfg);
         let has = |sp: &Spec, f: &str| sp.functions.iter().any(|x| x.name() == f);
-        let (mic, cam) = (has(&want, MIC_FUNC), has(&want, CAMERA_FUNC));
-        let without = |sp: &Spec, f: &str| {
+        let without = |sp: &Spec, gone: &[&str]| {
             let functions: Vec<Function> = sp
                 .functions
                 .iter()
-                .filter(|x| x.name() != f)
+                .filter(|x| !gone.contains(&x.name()))
                 .cloned()
                 .collect();
             // The interface association class only while an audio or video function remains.
@@ -401,32 +434,31 @@ impl Gadget {
             }
             Ok(g)
         };
-        // The keyboard is never hostage to the microphone or the camera: when the gadget with
-        // them cannot be built, bound or (camera) served, it is built again without one, the
-        // other, then both. A failed one removed itself when dropped. Each function left out
-        // keeps the error of the last attempt that had it.
-        let mut tries = vec![want.clone()];
-        if cam {
-            tries.push(without(&want, CAMERA_FUNC));
-        }
-        if mic {
-            tries.push(without(&want, MIC_FUNC));
-        }
-        if mic && cam {
-            tries.push(hid_spec());
-        }
-        let (mut mic_r, mut cam_r) = (None, None);
+        // The keyboard is never hostage to the optional functions (camera, microphone, virtual
+        // media): when the gadget with them cannot be built, bound or (camera) served, it is
+        // built again without one of them (camera first, then microphone, then media), then
+        // without two, and so on down to HID only. A failed one removed itself when dropped.
+        // Each function left out keeps the error of the last attempt that had it.
+        let optional: Vec<&str> = [CAMERA_FUNC, MIC_FUNC, MEDIA_FUNC]
+            .into_iter()
+            .filter(|f| has(&want, f))
+            .collect();
+        let tries = drop_orders(&optional)
+            .into_iter()
+            .map(|gone| without(&want, &gone))
+            .collect::<Vec<_>>();
+        let mut results: Vec<(&str, Option<Result<(), String>>)> =
+            optional.iter().map(|f| (*f, None)).collect();
         let mut built = None;
         let mut last = None;
         for sp in tries {
-            let (m, c) = (has(&sp, MIC_FUNC), has(&sp, CAMERA_FUNC));
+            let present: Vec<&str> = optional.iter().copied().filter(|f| has(&sp, f)).collect();
             match attempt(sp) {
                 Ok(g) => {
-                    if m {
-                        mic_r = Some(Ok(()));
-                    }
-                    if c {
-                        cam_r = Some(Ok(()));
+                    for (f, r) in results.iter_mut() {
+                        if present.contains(f) {
+                            *r = Some(Ok(()));
+                        }
                     }
                     built = Some(g);
                     break;
@@ -435,18 +467,20 @@ impl Gadget {
                     let why = format!("{e:#}");
                     tracing::warn!(
                         "hid/otg: the gadget with {} failed: {why}",
-                        match (m, c) {
-                            (true, true) => "the microphone and the camera",
-                            (true, false) => "the microphone",
-                            (false, true) => "the camera",
-                            (false, false) => "only keyboard and pointer",
+                        if present.is_empty() {
+                            "only keyboard and pointer".to_string()
+                        } else {
+                            present
+                                .iter()
+                                .map(|f| function_what(f))
+                                .collect::<Vec<_>>()
+                                .join(" and ")
                         }
                     );
-                    if m {
-                        mic_r = Some(Err(why.clone()));
-                    }
-                    if c {
-                        cam_r = Some(Err(why));
+                    for (f, r) in results.iter_mut() {
+                        if present.contains(f) {
+                            *r = Some(Err(why.clone()));
+                        }
                     }
                     last = Some(e);
                 }
@@ -455,8 +489,10 @@ impl Gadget {
         let Some(mut g) = built else {
             return Err(last.unwrap_or_else(|| anyhow::anyhow!("no gadget built")));
         };
-        g.microphone = mic_r;
-        g.camera = cam_r;
+        let result = |f: &str| results.iter().find(|x| x.0 == f).and_then(|x| x.1.clone());
+        g.microphone = result(MIC_FUNC);
+        g.camera = result(CAMERA_FUNC);
+        g.media = result(MEDIA_FUNC);
         g.resolve(cfg)?;
         Ok(g)
     }
@@ -469,6 +505,14 @@ impl Gadget {
     /// The camera function: bound and served, failed (why), or not asked for.
     pub fn camera(&self) -> Option<Result<(), String>> {
         self.camera.clone()
+    }
+
+    /// The virtual media drive: bound (`Ok`, its LUN directory), failed (why), or not asked
+    /// for.
+    pub fn media(&self) -> Option<Result<PathBuf, String>> {
+        self.media
+            .clone()
+            .map(|r| r.map(|()| self.path.join("functions").join(MEDIA_FUNC).join(MEDIA_LUN)))
     }
 
     /// The camera's frames in `bFrameIndex` order (empty without a camera function).
@@ -498,6 +542,7 @@ impl Gadget {
             remote_wakeup: false,
             microphone: None,
             camera: None,
+            media: None,
             camera_frames: Vec::new(),
             udc: String::new(),
             mkdir,
@@ -551,6 +596,7 @@ impl Gadget {
                 Function::Hid(h) => wakeup &= self.add_hid(h, cfg.remote_wakeup)?,
                 Function::Mic(m) => self.add_mic(m)?,
                 Function::Camera(c) => self.camera_frames = self.add_camera(c)?,
+                Function::MassStorage(m) => self.add_mass_storage(m)?,
             }
         }
         self.remote_wakeup = wakeup;
@@ -598,6 +644,38 @@ impl Gadget {
                 write(&p, v)?;
             } else if attr.ends_with("chmask") || attr.ends_with("srate") {
                 bail!("{} has no {attr}: not a UAC2 function", f.display());
+            }
+        }
+        Ok(())
+    }
+
+    /// The mass storage function (docs/virtual-media.md): one LUN, removable, read-only, a CD-ROM
+    /// until an image is inserted in another mode, no FUA, no file.
+    fn add_mass_storage(&self, m: &MassStorageFunction) -> Result<()> {
+        let f = self.path.join("functions").join(m.name);
+        (self.mkdir)(&f).with_context(|| {
+            "the kernel has no mass storage gadget function (usb_f_mass_storage) or it could not \
+             be loaded"
+        })?;
+        let lun = f.join(MEDIA_LUN);
+        for attr in ["file", "ro", "removable", "cdrom"] {
+            if !lun.join(attr).exists() {
+                bail!(
+                    "{} has no {MEDIA_LUN}/{attr}: not a mass storage function",
+                    f.display()
+                );
+            }
+        }
+        write(&lun.join("removable"), "1")?;
+        write(&lun.join("cdrom"), "1")?;
+        write(&lun.join("ro"), "1")?;
+        for (attr, v) in [
+            ("nofua", "1".to_string()),
+            ("inquiry_string", media_inquiry(true)),
+        ] {
+            let p = lun.join(attr);
+            if p.exists() {
+                write(&p, v)?;
             }
         }
         Ok(())
@@ -910,6 +988,44 @@ fn remove_uvc(f: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What a function is, for the log.
+fn function_what(f: &str) -> &'static str {
+    match f {
+        CAMERA_FUNC => "the camera",
+        MIC_FUNC => "the microphone",
+        MEDIA_FUNC => "the virtual media drive",
+        _ => "a function",
+    }
+}
+
+/// Which optional functions to leave out, attempt by attempt: none, then each one alone (in the
+/// order given), then each pair, and so on up to all of them. With the camera and the
+/// microphone: none, camera, microphone, both.
+pub(crate) fn drop_orders<'a>(optional: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let n = optional.len();
+    let mut out: Vec<Vec<&'a str>> = Vec::new();
+    for k in 0..=n {
+        // Subsets of size k, in lexicographic order of their indexes.
+        let mut idx: Vec<usize> = (0..k).collect();
+        loop {
+            out.push(idx.iter().map(|&i| optional[i]).collect());
+            // Next combination.
+            let mut i = k;
+            while i > 0 && idx[i - 1] == n - k + i - 1 {
+                i -= 1;
+            }
+            if i == 0 {
+                break;
+            }
+            idx[i - 1] += 1;
+            for j in i..k {
+                idx[j] = idx[j - 1] + 1;
+            }
+        }
+    }
+    out
 }
 
 /// Symlinks in a directory.

@@ -349,6 +349,11 @@ pub trait HidBackend: Send + Sync {
     fn usb_camera(&self) -> Option<Result<std::sync::Arc<crate::camera::uvc::Sink>, String>> {
         None
     }
+    /// The USB gadget's virtual media drive: bound (`Ok`, its LUN directory in configfs),
+    /// asked for but left out (`Err`, why), or not asked for / no gadget (`None`).
+    fn usb_media(&self) -> Option<Result<std::path::PathBuf, String>> {
+        None
+    }
     /// The server is stopping: release everything and free the device (the USB gadget
     /// backend removes its gadget here). Input afterwards is ignored.
     fn shutdown(&self) {

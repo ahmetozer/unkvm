@@ -410,6 +410,11 @@ pub fn run_on(host: &Host, cfg: &Config, cfg_path: &Path, probe_devices: bool) {
         println!("  {l}");
     }
 
+    println!("virtual media (docs/virtual-media.md):");
+    for l in crate::media::doctor(cfg, &host.root) {
+        println!("  {l}");
+    }
+
     // HID
     println!("hid:");
     println!("  configured: hid.backend = {:?}", cfg.hid.backend);

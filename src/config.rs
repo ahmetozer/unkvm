@@ -45,6 +45,9 @@ pub struct Config {
     pub microphone: crate::mic::MicConfig,
     /// The USB camera the target sees (docs/camera.md).
     pub camera: crate::camera::CameraConfig,
+    /// Virtual media: images from a directory shown to the target as a USB CD-ROM or disk
+    /// (docs/virtual-media.md).
+    pub media: crate::media::MediaConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

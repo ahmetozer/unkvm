@@ -90,6 +90,8 @@ pub struct AppState {
     pub mic: Option<crate::mic::Mic>,
     /// The viewer's camera towards the target (`/api/camera`).
     pub camera: Option<crate::camera::Camera>,
+    /// Virtual media (`/api/media`); `None` answers "not configured".
+    pub media: Option<crate::media::Media>,
 }
 
 impl AppState {
@@ -191,6 +193,7 @@ impl AppState {
             link: None,
             mic,
             camera: None,
+            media: None,
         })
     }
 }
@@ -311,6 +314,7 @@ pub fn router_with(state: &AppState) -> Router {
         .merge(crate::audio::routes(state.audio.clone()))
         .merge(crate::mic::routes(state.mic.clone()))
         .merge(crate::camera::routes(state.camera.clone()))
+        .merge(crate::media::routes(state.media.clone()))
         .merge(video::routes(state.clone()))
 }
 

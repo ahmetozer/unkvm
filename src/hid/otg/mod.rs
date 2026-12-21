@@ -89,6 +89,10 @@ pub struct OtgConfig {
     /// The camera's frame sizes and rates (from `[camera]`, set at start).
     #[serde(skip)]
     pub camera_frames: Vec<crate::camera::FrameSpec>,
+    /// Give the gadget the virtual media drive (a mass storage function). Not a key of its
+    /// own: set at start when `[media] isodir` is set and usable (docs/virtual-media.md).
+    #[serde(skip)]
+    pub mass_storage: bool,
 }
 
 impl Default for OtgConfig {
@@ -117,6 +121,7 @@ impl Default for OtgConfig {
             microphone: false,
             camera: false,
             camera_frames: Vec::new(),
+            mass_storage: false,
         }
     }
 }
@@ -416,6 +421,8 @@ pub struct OtgHid {
     microphone: Option<Result<(), String>>,
     /// The gadget's camera function and its sink, or why there is none.
     camera: Option<Result<Arc<crate::camera::uvc::Sink>, String>>,
+    /// The gadget's virtual media drive (its LUN directory), or why there is none.
+    media: Option<Result<PathBuf, String>>,
 }
 
 /// Open the bound gadget's UVC video node and start its sink (the gadget is off the bus until
@@ -691,6 +698,16 @@ impl OtgHid {
         let udc_state = gadget.udc_state_path().map(Path::to_path_buf);
         let kbd_reader = kbd.try_clone()?;
         let mic = gadget.microphone();
+        let media = gadget.media();
+        match &media {
+            Some(Ok(lun)) => tracing::info!(
+                "hid/otg: virtual media drive {} bound ({})",
+                gadget::MEDIA_FUNC,
+                lun.display()
+            ),
+            Some(Err(e)) => tracing::warn!("hid/otg: no virtual media drive: {e}"),
+            None => {}
+        }
         match &mic {
             Some(Ok(())) => tracing::info!(
                 "hid/otg: microphone function {} bound (48 kHz, 16-bit, mono)",
@@ -723,6 +740,7 @@ impl OtgHid {
         );
         me.microphone = mic;
         me.camera = camera;
+        me.media = media;
         Ok(me)
     }
 
@@ -826,6 +844,7 @@ impl OtgHid {
             udc_state,
             microphone: None,
             camera: None,
+            media: None,
         }
     }
 
@@ -1023,6 +1042,9 @@ impl HidBackend for OtgHid {
     }
     fn usb_camera(&self) -> Option<Result<Arc<crate::camera::uvc::Sink>, String>> {
         self.camera.clone()
+    }
+    fn usb_media(&self) -> Option<Result<PathBuf, String>> {
+        self.media.clone()
     }
     /// `reset`: drop every queued report and send "nothing held" on the keyboard and both
     /// pointers (the host keeps the gadget; camera and microphone are not touched). `replug`:
