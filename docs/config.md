@@ -1,4 +1,4 @@
-# Config reference: `[hid]`, `[functions]`, `[microphone]`, `[camera]`, `[link]`, `[net]`
+# Config reference: `[hid]`, `[functions]`, `[microphone]`, `[camera]`, `[media]`, `[link]`, `[net]`
 
 The config file is TOML (`/etc/unkvm/config.toml`; `unkvm config --print-default` prints
 every section with its defaults). This page covers the keyboard and mouse sections, the microphone and the link to a helper instance. Unknown
@@ -102,6 +102,16 @@ The USB camera the target sees (when `[functions] camera` is `local`, and on a h
 | `sizes` | `["640x480", "1280x720"]` | frame sizes offered (MJPEG), the default first; one to four, 16x16 to 1920x1080 |
 | `fps` | `[15, 30, 10]` | rates offered for every size, the default first; one to four, 1 to 60 |
 | `link_kbps` | `5000` | with the camera on a USB helper (on the primary): the most its frames take of the link, kbit/s; 0: no limit (keyboard and mouse share the link: docs/camera.md) |
+
+## `[media]`
+
+Virtual media: images shown to the target as a USB CD-ROM or flash drive by the USB gadget. See
+[virtual-media.md](virtual-media.md). Changing it needs a restart.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `isodir` | `""` | directory of the images (`.iso`, `.img`), absolute; made at start when missing. Empty: no virtual media, and the gadget has no mass storage function |
+| `max_size_mb` | `0` | largest image an upload may make, MiB; 0: only the free space limits it |
 
 ## `[microphone]`
 

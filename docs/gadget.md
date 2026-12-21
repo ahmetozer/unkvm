@@ -53,6 +53,7 @@ All keys are in [config.md](config.md).
 | 2 | `hid.usb2` relative pointer | HID, boot subclass 1, protocol 2 (mouse) | 1 interrupt IN, 4 bytes | kvmd's boot mouse, no report ID: buttons, dX, dY, wheel |
 | 3, 4 | `uac2.usb0` microphone (only with `[hid.otg] microphone = true` and the microphone played here, [microphone.md](microphone.md)) | Audio (control + streaming interface) | 1 isochronous IN | 48 kHz, 16-bit, mono, towards the host only; no controls |
 | next 2 | `uvc.usb0` camera (only with `[hid.otg] camera = true` and the camera sent here, [camera.md](camera.md)) | Video (control + streaming interface) | 1 isochronous IN, maxpacket 1024; no interrupt endpoint | one MJPEG format, `camera.sizes` at `camera.fps`; no camera controls |
+| last | `mass_storage.usb0` virtual media drive (only with `[media] isodir` set, [virtual-media.md](virtual-media.md)) | Mass storage (SCSI, bulk-only) | 1 bulk IN, 1 bulk OUT | one removable, read-only LUN, empty until an image is inserted as CD-ROM or flash drive |
 
 With the microphone the device class is 0xEF/0x02/0x01 (interface association) instead of 0.
 That is why it is **opt-in** (`[hid.otg] microphone = false` by default): an interface
@@ -85,7 +86,8 @@ Why this layout:
   released one, and the absolute X/Y become a digitizer transducer without buttons. One
   interface per pointer keeps buttons with their own axes on every host. Cost: one more
   HID function and interrupt IN endpoint (keyboard + 2 pointers = 3 IN of the Zero 2 W's
-  7; with the microphone and the camera 5; HID functions 3 of 4).
+  7; with the microphone and the camera 5; with the virtual media drive too 6 IN and 1 OUT; HID
+  functions 3 of 4).
 - **`no_out_endpoint = 1`** on every HID function when the kernel has it: the keyboard LEDs come
   as SET_REPORT on the control endpoint and are read from `/dev/hidg0`. That saves the OUT
   endpoints (the Zero 2 W's dwc2 has 7 IN and 7 OUT).
@@ -115,8 +117,9 @@ function of their own (touch); never a second X/Y kind in the same interface.
   every function declared in one place (`gadget::spec`). The camera (UVC) function needs
   userspace to subscribe to its events before the host may enumerate: that runs right after
   the bind (`Gadget::setup_with`); when it fails the gadget is removed and built again without
-  the camera, then without the microphone, then with HID only, each left-out function keeping
-  its error. The camera's handle closes before the gadget is removed at stop.
+  the camera, then without the microphone, then without the virtual media drive, then without
+  two of them, then with HID only, each left-out function keeping its error. Without the drive
+  configured this is the old order: camera, microphone, both. The camera's handle closes before the gadget is removed at stop.
 
 ## Writing reports
 

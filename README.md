@@ -18,6 +18,9 @@ the target as a USB keyboard, mouse, sound card and webcam.
 - **Primary and helper**: the helper dials the primary, which routes input to it ([docs/link.md](docs/link.md)).
 - **Sound from the target** to the browser (Opus) and the **viewer's microphone and camera** to the
   target as a USB microphone and USB webcam.
+- **Virtual media**: boot the target from an ISO or disk image on the device, shown as a USB CD-ROM
+  or flash drive; upload, insert, eject and delete images in the web UI
+  ([docs/virtual-media.md](docs/virtual-media.md)).
 - **Remote dial-in** without a VPN, relay or signalling server, with optional UPnP/NAT-PMP/STUN
   help (off by default; [docs/remote.md](docs/remote.md), [docs/nat.md](docs/nat.md)).
 - **HTTPS** with a generated certificate or your own, and an optional local CA so the web UI can be
@@ -67,7 +70,7 @@ What the code and docs support:
 - **HID:** the USB gadget, or PiKVM's microcontroller over SPI or serial (`mcu-spi`, `mcu-serial`).
 - **Sound:** the USB audio interface of most USB HDMI dongles; no HDMI-CSI audio.
 
-Not included: virtual media (mass storage), ATX power control, a TURN relay, an OS image,
+Not included: ATX power control, a TURN relay, an OS image,
 compatibility with kvmd's API or config files.
 
 ## Configuration
@@ -108,6 +111,7 @@ Pushing a `v*` tag makes CI build the three targets and prepare a draft GitHub r
 - [docs/config.md](docs/config.md): config reference
 - [docs/web-ui.md](docs/web-ui.md): the web UI
 - [docs/gadget.md](docs/gadget.md): USB gadget (keyboard and mouse)
+- [docs/virtual-media.md](docs/virtual-media.md): virtual media (USB CD-ROM / flash drive)
 - [docs/link.md](docs/link.md): primary and helper
 - [docs/remote.md](docs/remote.md): remote dial-in
 - [docs/nat.md](docs/nat.md): NAT traversal
