@@ -326,6 +326,10 @@ impl Run {
         let read_bps = o.read_bps.clone();
         let mut tokens = 0f64;
         let mut refilled = Instant::now();
+        // The last read stopped before the socket was empty (the read budget or the slow
+        // link's tokens): read again without waiting for a new readiness edge (mio's are edge
+        // triggered, and a sender waiting for our acknowledgements sends nothing new).
+        let mut more = false;
         loop {
             if stop.load(Ordering::Acquire) {
                 if closing {
@@ -367,6 +371,8 @@ impl Run {
             let stalled = stall.load(Ordering::Acquire) || (bps > 0 && tokens <= 0.0);
             let wait = if stalled {
                 Duration::from_millis(2)
+            } else if more {
+                Duration::ZERO
             } else {
                 next.saturating_duration_since(Instant::now())
                     .min(Duration::from_millis(100))
@@ -378,14 +384,22 @@ impl Run {
             }
             if !stalled {
                 // Everything waiting (pictures come in bursts), then the timers.
+                more = true;
                 for _ in 0..256 {
                     if bps > 0 && tokens <= 0.0 {
                         break;
                     }
                     let (n, from) = match self.sock.recv_from(&mut buf) {
                         Ok(v) => v,
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(_) => break, // e.g. ICMP port unreachable reported on the socket
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            more = false;
+                            break;
+                        }
+                        Err(_) => {
+                            // e.g. ICMP port unreachable reported on the socket
+                            more = false;
+                            break;
+                        }
                     };
                     received.fetch_add(1, Ordering::Relaxed);
                     self.traffic.rx(n);
