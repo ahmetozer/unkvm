@@ -106,7 +106,8 @@ The USB camera the target sees (when `[functions] camera` is `local`, and on a h
 ## `[media]`
 
 Virtual media: images shown to the target as a USB CD-ROM or flash drive by the USB gadget. See
-[virtual-media.md](virtual-media.md). Changing it needs a restart.
+[virtual-media.md](virtual-media.md). Changing it needs a restart. With a USB helper it belongs in
+the helper's config (its gadget holds the drive; the primary's page drives it over the link).
 
 | Key | Default | Meaning |
 |---|---|---|

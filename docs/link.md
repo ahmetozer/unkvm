@@ -88,7 +88,7 @@ is a secret: unkvm never logs it, the UI never shows it, `Debug` output hides it
 ## Dial and gate
 
 The helper dials like a browser does for remote access ([remote.md](remote.md) "Dialing"):
-a full-ICE str0m connection with two negotiated data channels, whose answer it builds itself
+a full-ICE str0m connection with negotiated data channels (below), whose answer it builds itself
 from `link.primary` and the pinned fingerprint F. The ICE username differs in prefix and tag:
 
 ```
@@ -121,6 +121,7 @@ all; a right key with a wrong pinned fingerprint passes the gate and fails in DT
 | 2 | `control` | reliable, ordered | primary to helper: the binary client messages (key 1, button 2, abs 3, rel 4, wheel 5, release-all 6, ping 7), unchanged. Helper to primary: the helper's control loop's JSON (`hid`, `hid_stats`, `pong`, and the others, which the primary ignores) |
 | 3 | `mic` | unordered, no retransmissions | primary to helper: the viewer's microphone, one Opus packet per message: version `1`, RTP sequence number (u16 BE), RTP timestamp (u32 BE, 48 kHz), the Opus packet ([microphone.md](microphone.md)) |
 | 4 | `camera` | reliable, ordered | primary to helper: the viewer's camera frames (the 24-byte frame header and a JPEG, [camera.md](camera.md)) in chunks of `remote::chunk`, the primary's own chunk sequence. The engine holds the frame being sent and the next one (a newer frame replaces them) and moves chunks into SCTP only while nothing else waits and the channel holds less than 32 KiB, so input never waits behind more than that. The helper answers with `camera` messages on `link` |
+| 5 | `media` | reliable, ordered | virtual media requests, both ways ([virtual-media.md](virtual-media.md) "Over the link", `src/link/media.rs`): binary messages of a tag, the request id (u32 BE) and a payload: `request` (JSON `method`, `uri`, `headers`), body `data` (16 KiB at most), `end`, `abort` (primary to helper), `response` (JSON `status`, `headers`), `credit` (u32 BE, helper to primary). A body is at most 256 KiB ahead of the helper's credit. The engine moves the primary's messages into SCTP only while nothing else waits and the channel holds less than 32 KiB (`BULK_WINDOW`), so input never waits behind more than that of an upload |
 
 `link` messages:
 
@@ -136,7 +137,11 @@ all; a right key with a wrong pinned fingerprint passes the gate and fails in DT
 
 - `hello` (helper): `link` is the protocol's major version, `functions` what it offers
   (`null` = not offered), `usb` the USB host state of its gadget (the UDC's `state` file),
-  `features` the optional messages it answers (`["hid_reset", "keep_awake"]`; absent from an older helper).
+  `features` the optional messages it answers (`["hid_reset", "keep_awake", "media"]`; absent from an older helper).
+  `media`: it serves virtual media on channel 5 (also when its own `[media]` is off, which its
+  answers then say); to a helper without it the primary sends nothing there and its
+  `/api/media` answers `helper_unsupported` at once. Channel 5 is negotiated out of band, so it
+  opens with an older peer too and simply stays unused; no link version change.
 - `hello` (primary): the functions it takes from the helper and the watchdog time.
 - `health` (helper, every 5 s): each field `null` when the kernel does not tell.
   `wifi_power_save` needs `iw`. A helper that offers the microphone adds `mic`, its player's
@@ -291,6 +296,13 @@ on a helper: `iw dev wlan0 set power_save off` (for good: a drop-in of the unkvm
   - Reset HID: a reset asked on the primary reaches the helper's backend and its answer comes
     back (a refusal with its code too); no helper, a helper that went away, and an older helper
     (no `features`, ignores `hid_reset`) are refused at once; a reset nobody answers times out.
+  - Virtual media: the same requests to a local drive and through the link answer the same
+    (codes, headers, bodies) and the helper's fake configfs drive does what they say; an upload
+    cut by a stalled link answers 503 `helper_offline`, keeps its `.part` on the helper and
+    continues through the primary after the reconnect (a different fingerprint is still
+    `mismatch`); no helper, an older one and one without `isodir` are refused at once with their
+    code; keys during an upload on a 1 MB/s link stay under 150 ms (about 40 ms measured) while
+    the upload runs at the link's speed.
   - Keep awake: the primary's settings reach the helper, which circles and says so; `always`
     goes on while the link is stalled, `on_stream` stops with the link and resumes after the
     reconnect; input from the primary stops it with no drift; an older helper is reported

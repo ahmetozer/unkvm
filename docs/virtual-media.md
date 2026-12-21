@@ -18,8 +18,11 @@ max_size_mb = 0                 # largest upload in MiB; 0 = only the free space
   the web UI shows no Virtual media section.
 - `isodir` set: unkvm makes the directory at start if it is missing, resolves it to its real path,
   and adds the drive (`mass_storage.usb0`) to the gadget. Changing it needs a restart.
-- A helper (`link.primary` set) adds the drive only when it runs a web server (`server.listen`
-  written in its file): without one nothing could drive it.
+- With a USB helper ([link.md](link.md)), `[media]` goes into the **helper's** config: its gadget
+  is the one plugged into the target, so the drive, `isodir` and the images are the helper's. It
+  needs no web server of its own (`server.listen`); the primary's page drives it over the link
+  ("Over the link" below). A primary whose keyboard and mouse come from the helper ignores its
+  own `isodir` (the log says so) and adds no drive.
 
 `unkvm doctor` prints a "virtual media" block: the directory, the number of images and
 unfinished uploads, the free space, a read-only file system, and whether `usb_f_mass_storage` is
@@ -27,11 +30,45 @@ loaded.
 
 ## Where it works
 
-Only where the gadget is local: a single device that is both the video capture and the USB
-gadget, or the helper itself (open the helper's own web page). A primary whose keyboard and mouse
-come from a helper over the link reports `remote`: "the USB gadget is the helper's", and its
-Virtual media section shows that line instead of the list. Android and phones never act as a
-gadget, so they always report it unavailable (`no_gadget`).
+Where the gadget is: a single device that is both the video capture and the USB gadget, or a
+primary with a USB helper (a phone and a Pi Zero), whose page shows the helper's drive and images
+as if they were local ("Over the link"). A helper with its own `server.listen` serves the same
+drive on its own page too. Android and phones never act as a gadget themselves, so on their own
+they report it unavailable (`no_gadget`).
+
+## Over the link
+
+When the keyboard and pointer come from a helper, the primary's `/api/media` routes check the
+login and CSRF as usual and then send the request over the link's `media` channel (channel 5,
+[link.md](link.md)); the helper runs it through its own media routes, the same code as local mode,
+and the answer comes back unchanged. Status codes, headers (`upload-offset`, ...) and bodies are
+those of local mode, so the web page does not know the difference (a test sends the same requests
+to a local drive and through the link and compares the answers).
+
+- **Uploads stream through, never buffered whole.** The body moves in 16 KiB messages; it may be
+  at most 256 KiB ahead of what the helper's upload handler took (the helper returns `credit` as
+  it takes it), so the helper holds at most that much of an upload in memory (the Pi Zero has
+  about 300 MB free) and the browser's upload slows to the helper's SD card. The primary holds at
+  most the same per request.
+- **Input first.** The primary's engine moves the channel's messages into SCTP only while
+  nothing else waits there and the channel holds less than 32 KiB (`BULK_WINDOW`, the camera
+  channel's rule), so a key or a mouse move waits behind at most 32 KiB of an upload: 33 ms at
+  1 MB/s, about 10 ms on a good Wi-Fi link. Upload speed is then about 32 KiB per round trip
+  (some 5 MB/s at the 6 ms measured phone to Pi Zero). A test measures keys during an upload on
+  a link limited to 1 MB/s: about 40 ms at most, and the upload still runs at the link's speed.
+- **A dropped link** ends the request on the primary with 503 `helper_offline`; on the helper the
+  body breaks off as if the browser had gone away, so what arrived stays in the `.part`. The web
+  page retries (`HEAD`, then the rest) as after any drop, and continues once the helper is back.
+  While the helper's writer still closes the broken upload, a new PUT gets 409 `busy`, which the
+  page also waits out.
+- **Unavailable, with the reason:** no helper connected: `helper_offline` ("the USB helper is not
+  connected"); a helper with an older unkvm (no `media` in its hello's `features`):
+  `helper_unsupported` ("... update unkvm on the helper"); a helper without `[media] isodir`:
+  its own `not_configured` ("set [media] isodir in the helper's config"), so the section stays
+  hidden as on a single device. These never wait for the helper.
+- The helper runs at most 8 requests at once (more: 503 `busy`, retried by the page).
+- Upload over the link is as over a direct connection to the primary: the page still offers no
+  upload over remote access.
 
 ## The drive
 
@@ -105,11 +142,13 @@ delete answer 409 `read-only: ...` and the web page hides those buttons. The che
 ## API
 
 Every route needs a login session; the non-GET ones are refused cross-origin, like every other
-route (src/auth). Errors are `{"error": "..."}`.
+route (src/auth). Errors are `{"error": "..."}`, with a `code` where the page acts on it
+(503 when unavailable: the status's `code`; 409 `exists`, `mismatch`, `no_upload`, `offset`,
+`busy`).
 
 | Route | |
 |---|---|
-| `GET /api/media` | `{available, code, reason, read_only, max_size, free, total, reserved, images: [{name, size, mtime}], partial: [...], inserted: {name, mode, external} \| null, uploading: [names]}`. `code` when not available: `not_configured`, `remote`, `no_gadget`, `no_function`, `bad_dir` |
+| `GET /api/media` | `{available, code, reason, read_only, max_size, free, total, reserved, images: [{name, size, mtime}], partial: [...], inserted: {name, mode, external} \| null, uploading: [names]}`. `code` when not available: `not_configured`, `no_gadget`, `no_function`, `bad_dir`; with a helper `helper_offline`, `helper_unsupported`, or `remote` (keyboard and mouse from a helper, but `link.accept` off) |
 | `POST /api/media/insert` | `{"name": "x.iso", "mode": "cd" \| "flash"}` (mode default `cd`); answers the new status. 404 no such image, 400 not a regular file / empty / bad name, 409 the target locked the drive |
 | `POST /api/media/eject` | answers the new status; 409 when the target locked the drive |
 | `HEAD /api/media/images/{name}` | `upload-offset`: bytes of the upload in progress (`{name}.part`), or of the finished image with `upload-complete: 1`; from its record `upload-total` and `upload-fingerprint` (absent when unknown, e.g. a file copied in by hand); 404 when there is neither |
@@ -124,8 +163,8 @@ route (src/auth). Errors are `{"error": "..."}`.
 - The body goes to `{name}.part`, which is renamed to `{name}` when complete
   (`renameat2(RENAME_NOREPLACE)`, a check and `rename` where the file system lacks it). An
   existing `{name}` is never overwritten (409 `exists`: delete it first). One upload per name at
-  a time; the name stays busy until the writer has closed the file, also when the client went
-  away mid-body.
+  a time (409 `busy`); the name stays busy until the writer has closed the file, also when the
+  client went away mid-body.
 - `upload-fingerprint` (optional, 1 to 128 of `[A-Za-z0-9._:-]`): the client's fingerprint of
   the file. The web page sends size, last change and the SHA-256 of the first MiB.
 - `START` 0 (or no `Content-Range`, then `Content-Length` is the image's size) begins the upload
@@ -175,11 +214,11 @@ the HTTP API in unit tests. Still to check on a real gadget (Pi Zero 2 W, dwc2):
 - the mode switch while the target has the drive open;
 - BIOSes and KVM switches with the extra function (it is opt-in for that reason, like the
   microphone and the camera);
-- a multi-gigabyte upload over Wi-Fi to an SD card, with a dropped connection in the middle.
+- a multi-gigabyte upload over Wi-Fi to an SD card, with a dropped connection in the middle;
+- over the link (phone primary, Pi Zero 2 W helper): the upload speed over real Wi-Fi, keyboard
+  and mouse while an upload runs, an upload across a helper restart or a Wi-Fi drop, and the
+  helper's memory during a multi-gigabyte upload (tested in-process on loopback only).
 
 ## Not in this version (future work)
 
-- **Over the link:** a primary whose gadget is a helper cannot offer virtual media yet. That needs
-  the image streamed over the link to the helper (a block device served from the primary's file,
-  for example with a read-ahead cache on the helper), so the helper's SD card needs no copy.
 - Writable images (`ro = 0`), several LUNs, download from a URL, creating an image from a folder.

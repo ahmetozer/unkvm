@@ -22,7 +22,9 @@ First public version.
   sound card and webcam to the target.
 - Sound from the target to the browser (Opus), viewer microphone and camera to the target.
 - Virtual media: an ISO or disk image from `[media] isodir` shown to the target as a USB CD-ROM
-  or flash drive by the gadget; upload (resumable), insert, eject and delete in the web UI.
+  or flash drive by the gadget; upload (resumable), insert, eject and delete in the web UI. With
+  a USB helper the drive and images are the helper's and the primary's page drives them over the
+  link (uploads streamed with flow control, input first).
 - Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.
 - Web UI embedded in the binary: first-run password setup, login, settings panel, installable app.
 - HTTPS with a generated certificate or a local CA (`unkvm tls`).
