@@ -48,6 +48,8 @@ pub struct Config {
     /// Virtual media: images from a directory shown to the target as a USB CD-ROM or disk
     /// (docs/virtual-media.md).
     pub media: crate::media::MediaConfig,
+    /// The MCP server for AI clients (docs/mcp.md).
+    pub mcp: crate::mcp::McpConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

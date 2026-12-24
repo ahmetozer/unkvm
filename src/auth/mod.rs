@@ -274,7 +274,7 @@ fn strip_default_port<'a>(authority: &'a str, scheme: &str) -> &'a str {
 }
 
 /// None: no Origin header. Some(true): its host and port equal the Host header.
-fn origin_matches(headers: &HeaderMap) -> Option<bool> {
+pub(crate) fn origin_matches(headers: &HeaderMap) -> Option<bool> {
     let origin = headers.get(header::ORIGIN)?;
     let check = || {
         let origin = origin.to_str().ok()?.to_ascii_lowercase();

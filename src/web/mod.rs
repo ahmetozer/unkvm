@@ -94,6 +94,8 @@ pub struct AppState {
     pub media: Option<crate::media::Media>,
     /// Set when the drive is the helper's: `/api/media` goes over the link instead.
     pub media_forward: Option<std::sync::Arc<crate::link::media::Forward>>,
+    /// The MCP server (`[mcp] enabled`); its UI routes answer "off" without it.
+    pub mcp: Option<crate::mcp::Mcp>,
 }
 
 impl AppState {
@@ -197,6 +199,7 @@ impl AppState {
             camera: None,
             media: None,
             media_forward: None,
+            mcp: None,
         })
     }
 }
@@ -313,15 +316,21 @@ pub fn router_with(state: &AppState) -> Router {
     if let Some(l) = &state.link {
         r = r.merge(crate::link::primary::routes(l.clone()));
     }
-    r = match &state.media_forward {
-        Some(f) => r.merge(crate::link::media::routes(f.clone())),
-        None => r.merge(crate::media::routes(state.media.clone())),
-    };
-    r.merge(ca_routes(state))
+    r.merge(media_routes(state))
+        .merge(crate::mcp::ui_routes(state.mcp.clone()))
+        .merge(ca_routes(state))
         .merge(crate::audio::routes(state.audio.clone()))
         .merge(crate::mic::routes(state.mic.clone()))
         .merge(crate::camera::routes(state.camera.clone()))
         .merge(video::routes(state.clone()))
+}
+
+/// The `/api/media` routes: this device's drive, or the USB helper's over the link.
+pub fn media_routes(state: &AppState) -> Router {
+    match &state.media_forward {
+        Some(f) => crate::link::media::routes(f.clone()),
+        None => crate::media::routes(state.media.clone()),
+    }
 }
 
 type ConfigDir = Option<std::path::PathBuf>;
@@ -446,12 +455,37 @@ pub async fn run(
     if let Some(l) = &state.link {
         remote.set_link(l.accept());
     }
-    let state = AppState {
+    let mut state = AppState {
         config_path: Some(config_path.to_owned()),
         remote: Some(remote.clone()),
         ..state
     };
+    let mcp = cfg.mcp.enabled.then(|| {
+        let deps = crate::mcp::tools::Deps {
+            ctrl: ctrl.clone(),
+            pipeline: state.pipeline.clone(),
+            media: media_routes(&state),
+        };
+        let port = cfg
+            .server
+            .listen
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(443);
+        let scheme = if cfg.tls.enabled { "https" } else { "http" };
+        let m = crate::mcp::Mcp::new(&cfg.mcp, dir, deps, scheme, port);
+        m.spawn_reaper();
+        m
+    });
+    state.mcp = mcp.clone();
     let app = app_with(auth.clone(), ctrl.clone(), &state);
+    // `/mcp` is served beside the UI but outside its login guard, and not through the remote
+    // tunnel (MCP clients connect directly).
+    let served = match &mcp {
+        Some(m) => app.clone().merge(crate::mcp::routes(m.clone())),
+        None => app.clone(),
+    };
     remote
         .start(
             app.clone(),
@@ -464,20 +498,42 @@ pub async fn run(
 
     let listener = tokio::net::TcpListener::bind(&cfg.server.listen).await?;
     let local = listener.local_addr()?;
+    if let Some(m) = &mcp {
+        let scheme = if cfg.tls.enabled { "https" } else { "http" };
+        tracing::info!(
+            "mcp: MCP server on {scheme}://{local}/mcp ({} token(s), pairing {})",
+            m.token_names().len(),
+            if cfg.mcp.pairing { "on" } else { "off" }
+        );
+    }
     let main = if let Some(tls_cfg) = tls_cfg {
         tracing::info!("listening on https://{local}");
-        tokio::spawn(tls::serve(listener, tls_cfg, app))
+        tokio::spawn(tls::serve(listener, tls_cfg, served))
     } else {
         tracing::warn!(
             "TLS disabled: serving plain HTTP on {local}; only use this behind a TLS-terminating proxy"
         );
         tokio::spawn(async move {
-            let svc = app.into_make_service_with_connect_info::<SocketAddr>();
+            let svc = served.into_make_service_with_connect_info::<SocketAddr>();
             if let Err(e) = axum::serve(listener, svc).await {
                 tracing::error!("server: {e}");
             }
         })
     };
+
+    if let (Some(m), false) = (&mcp, cfg.mcp.http_listen.is_empty()) {
+        let l = tokio::net::TcpListener::bind(&cfg.mcp.http_listen).await?;
+        tracing::info!(
+            "mcp: MCP server also on plain http://{}/mcp (mcp.http_listen)",
+            l.local_addr()?
+        );
+        let svc = crate::mcp::routes(m.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(l, svc).await {
+                tracing::error!("mcp http server: {e}");
+            }
+        });
+    }
 
     if !cfg.server.redirect_listen.is_empty() {
         let l = tokio::net::TcpListener::bind(&cfg.server.redirect_listen).await?;
