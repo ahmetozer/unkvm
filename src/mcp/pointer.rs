@@ -127,27 +127,57 @@ const MIN_BAR_SHARE: f64 = 0.01;
 /// The picture inside the bars is at least this share of the frame in each direction.
 const MIN_CONTENT: f64 = 0.25;
 
-/// Leading and trailing bar lines of one axis. Bars on one side only, or uneven, are not bars.
-/// The bars are taken as the smaller of the two on both sides: the source is centred, and dark
-/// content at its edge can only make a bar look wider.
-fn axis(lit: &[u32], limit: f64) -> Option<(u32, u32)> {
-    let n = lit.len();
+/// How much brighter than the bars' own level a pixel may be and still be bar.
+const LEVEL_SLACK: u8 = 3;
+
+/// Leading and trailing runs of bar lines (at most `limit` lit pixels) of one axis.
+fn runs(lit: &[u32], limit: f64) -> (usize, usize) {
     let a = lit.iter().take_while(|&&c| f64::from(c) <= limit).count();
     let b = lit[a..]
         .iter()
         .rev()
         .take_while(|&&c| f64::from(c) <= limit)
         .count();
+    (a, b)
+}
+
+/// The bars of one axis as the start and length of the picture, from the lines' lit counts.
+///
+/// The bar is the smaller of the two sides on both: the source is centred, and dark content at
+/// its edge can only make one side look wider, so the sides need not be even. A side without
+/// a bar means no bars on this axis.
+fn axis(lit: &[u32], limit: f64) -> (u32, u32) {
+    let n = lit.len();
     let min_bar = ((n as f64 * MIN_BAR_SHARE).round() as usize).max(2);
-    if a < min_bar && b < min_bar {
-        return Some((0, n as u32));
-    }
-    let tolerance = ((0.12 * a.max(b) as f64).round() as usize).max(2);
-    if a < min_bar || b < min_bar || a.abs_diff(b) > tolerance {
-        return None;
-    }
+    let (a, b) = runs(lit, limit);
     let bar = a.min(b);
-    Some((bar as u32, (n - 2 * bar) as u32))
+    if bar < min_bar {
+        return (0, n as u32);
+    }
+    (bar as u32, (n - 2 * bar) as u32)
+}
+
+/// Pixels brighter than `t` per column and per row, and in all.
+fn lit_lines(luma: &[u8], stride: usize, w: usize, h: usize, t: u8) -> (Vec<u32>, Vec<u32>, u64) {
+    let mut col = vec![0u32; w];
+    let mut row = vec![0u32; h];
+    let mut lit = 0u64;
+    for (j, r) in row.iter_mut().enumerate() {
+        let line = &luma[j * stride..j * stride + w];
+        for (c, &p) in col.iter_mut().zip(line) {
+            if p > t {
+                *c += 1;
+                *r += 1;
+            }
+        }
+        lit += u64::from(*r);
+    }
+    (col, row, lit)
+}
+
+fn median(mut v: Vec<u8>) -> u8 {
+    let mid = v.len() / 2;
+    *v.select_nth_unstable(mid).1
 }
 
 /// Finds bars in a luma plane (`stride` bytes per row).
@@ -156,28 +186,38 @@ pub fn find_bars(luma: &[u8], stride: usize, width: u32, height: u32) -> Bars {
     if w < 16 || h < 9 || stride < w || luma.len() < stride * (h - 1) + w {
         return Bars::Unsure;
     }
-    let mut col = vec![0u32; w];
-    let mut row = vec![0u32; h];
-    let mut lit = 0u64;
-    for (j, r) in row.iter_mut().enumerate() {
-        let line = &luma[j * stride..j * stride + w];
-        for (c, &p) in col.iter_mut().zip(line) {
-            if p > BLACK {
-                *c += 1;
-                *r += 1;
-            }
-        }
-        lit += u64::from(*r);
-    }
+    let (col, row, lit) = lit_lines(luma, stride, w, h, BLACK);
     if lit as f64 <= ALL_BLACK_SHARE * (w * h) as f64 {
         return Bars::Black;
     }
-    let (Some((x, cw)), Some((y, ch))) = (
-        axis(&col, LINE_LIT_SHARE * h as f64),
-        axis(&row, LINE_LIT_SHARE * w as f64),
-    ) else {
-        return Bars::Unsure;
-    };
+    // Bars first at their own level, taken from the frame's corners (bar in a letterbox, a
+    // pillarbox or both): a dark app next to a bar (iPadOS dark mode, #050505) is dark too, but
+    // brighter than the bars the source's output draws. Without bars found that way (noisy
+    // bars, or none), every dark line counts, as in the web page's bars.ts.
+    let px = |x: usize, y: usize| luma[y * stride + x];
+    let c = 8.min(w / 2).min(h / 2);
+    let mut corners = Vec::with_capacity(4 * c * c);
+    for (x0, y0) in [(0, 0), (w - c, 0), (0, h - c), (w - c, h - c)] {
+        for y in y0..y0 + c {
+            corners.extend((x0..x0 + c).map(|x| px(x, y)));
+        }
+    }
+    let level = median(corners).saturating_add(LEVEL_SLACK);
+    let (lx, ly) = (LINE_LIT_SHARE * h as f64, LINE_LIT_SHARE * w as f64);
+    let mut found = None;
+    if level < BLACK {
+        let (lc, lr, _) = lit_lines(luma, stride, w, h, level);
+        let (x, cw) = axis(&lc, lx);
+        let (y, ch) = axis(&lr, ly);
+        if x > 0 || y > 0 {
+            found = Some((x, cw, y, ch));
+        }
+    }
+    let (x, cw, y, ch) = found.unwrap_or_else(|| {
+        let (x, cw) = axis(&col, lx);
+        let (y, ch) = axis(&row, ly);
+        (x, cw, y, ch)
+    });
     if x == 0 && y == 0 {
         return Bars::None;
     }
@@ -196,12 +236,35 @@ pub fn find_bars_jpeg(jpeg: &[u8]) -> Bars {
     }
 }
 
-/// The screen of a new screenshot of `width` x `height` given what it shows and the session's
-/// previous screen: a picture that is black or unclear keeps the previous bars of a frame of
-/// the same size (a dark moment on the target does not move the mapping).
+/// A bar found wider than the previous one by at most this share of the frame is dark content
+/// next to the bar, not a new bar: the previous (narrower) one stays. More is a new source shape
+/// (a tablet turned to portrait).
+const BAR_GROWTH: f64 = 0.04;
+
+/// One axis of [`next_screen`]: the new bar, or the previous one when the new is only a little
+/// wider. `(start, length)` of the picture.
+fn keep_narrower(new: (u32, u32), prev: (u32, u32), n: u32) -> (u32, u32) {
+    if new.0 > prev.0 && f64::from(new.0 - prev.0) <= BAR_GROWTH * f64::from(n) {
+        prev
+    } else {
+        new
+    }
+}
+
+/// The screen of a new screenshot of `width` x `height` given what it shows and the previous
+/// screen (this session's, else any session's): a picture that is black or unclear keeps the
+/// previous bars of a frame of the same size (a dark moment on the target does not move the
+/// mapping), and bars that only grew a little keep the previous ones (a dark app next to a bar
+/// looks like bar; the narrowest seen is the real one).
 pub fn next_screen(width: u32, height: u32, bars: Bars, prev: Option<Screen>) -> Screen {
+    let prev = prev.filter(|p| p.width == width && p.height == height);
     match bars {
         Bars::Found(mut a) => {
+            if let Some(p) = prev.filter(|p| p.has_bars()) {
+                let p = p.area;
+                (a.x, a.w) = keep_narrower((a.x, a.w), (p.x, p.w), width);
+                (a.y, a.h) = keep_narrower((a.y, a.h), (p.y, p.h), height);
+            }
             // The decoder rounds odd sizes down to even: keep the area inside the frame.
             a.w = a.w.min(width.saturating_sub(a.x)).max(1);
             a.h = a.h.min(height.saturating_sub(a.y)).max(1);
@@ -212,10 +275,7 @@ pub fn next_screen(width: u32, height: u32, bars: Bars, prev: Option<Screen>) ->
             }
         }
         Bars::None => Screen::full(width, height),
-        Bars::Black | Bars::Unsure => match prev {
-            Some(p) if p.width == width && p.height == height => p,
-            _ => Screen::full(width, height),
-        },
+        Bars::Black | Bars::Unsure => prev.unwrap_or(Screen::full(width, height)),
     }
 }
 
@@ -236,14 +296,15 @@ fn step(wait: Duration, ev: HidEvent) -> Step {
 pub mod timing {
     use std::time::Duration;
     /// Moves of the arrival glide, and the time between them.
-    pub const GLIDE_STEPS: u32 = 4;
-    pub const GLIDE_STEP: Duration = Duration::from_millis(12);
+    pub const GLIDE_STEPS: u32 = 8;
+    /// A browser's move rate (one per frame at 60 Hz).
+    pub const GLIDE_STEP: Duration = Duration::from_millis(16);
     /// How far before the target the glide starts, pixels of the screenshot (up and left).
-    pub const GLIDE_FROM: f64 = 10.0;
+    pub const GLIDE_FROM: f64 = 40.0;
     /// Rest after arriving, before the press.
     pub const SETTLE: Duration = Duration::from_millis(150);
     /// Press to release.
-    pub const HOLD: Duration = Duration::from_millis(100);
+    pub const HOLD: Duration = Duration::from_millis(120);
     /// Release to the next press of a double or triple click.
     pub const GAP: Duration = Duration::from_millis(120);
     /// A drag holds the button this long before it moves, and after the last move.
@@ -279,25 +340,37 @@ pub fn arrive(screen: &Screen, x: f64, y: f64) -> Vec<Step> {
 }
 
 /// A click: the arrival when `at` is given, then `count` presses of `button`.
+///
+/// Like the web page's press, each press at a point goes right after a report of that point
+/// (the page sends the pointer's position with every press).
 pub fn click_plan(
     screen: &Screen,
     at: Option<(u32, u32)>,
     button: MouseButton,
     count: u32,
+    settle: Duration,
+    hold: Duration,
 ) -> Vec<Step> {
     let mut v = Vec::new();
     let mut wait = Duration::ZERO;
+    let mut here = None;
     if let Some((x, y)) = at {
         v.extend(arrive(screen, f64::from(x), f64::from(y)));
-        wait = timing::SETTLE;
+        wait = settle;
+        let (wx, wy) = screen.wire(f64::from(x), f64::from(y));
+        here = Some(HidEvent::MouseAbs { x: wx, y: wy });
     }
     for i in 0..count.max(1) {
         if i > 0 {
             wait = timing::GAP;
         }
+        if let Some(h) = here {
+            v.push(step(wait, h));
+            wait = Duration::ZERO;
+        }
         v.push(step(wait, HidEvent::MouseButton { button, down: true }));
         v.push(step(
-            timing::HOLD,
+            hold,
             HidEvent::MouseButton {
                 button,
                 down: false,
@@ -480,7 +553,7 @@ mod tests {
         };
         assert_eq!(
             find_bars(&plane(1280, 720, one, 90), 1280, 1280, 720),
-            Bars::Unsure
+            Bars::None
         );
         let mut wide_stride = vec![0u8; 1300 * 720];
         let src = plane(1280, 720, boxed, 150);
@@ -488,6 +561,66 @@ mod tests {
             wide_stride[y * 1300..y * 1300 + 1280].copy_from_slice(&src[y * 1280..y * 1280 + 1280]);
         }
         assert_eq!(find_bars(&wide_stride, 1300, 1280, 720), Bars::Found(boxed));
+    }
+
+    /// The frame of the field test: an iPad in dark mode mirrored at 1920x1080, bars 177 and
+    /// 175 wide at level 0, the picture's background #050505, a status bar line at the top,
+    /// a bright picture-in-picture video at the bottom left (inset from the edge), and nothing
+    /// lit near the right edge.
+    fn dark_ipad(background: u8) -> Vec<u8> {
+        let (w, h) = (1920usize, 1080usize);
+        let mut v = vec![0u8; w * h];
+        let mut fill = |x0: usize, x1: usize, y0: usize, y1: usize, l: u8| {
+            for y in y0..y1 {
+                v[y * w + x0..y * w + x1].fill(l);
+            }
+        };
+        fill(177, 1745, 0, 1080, background);
+        fill(205, 300, 12, 30, 230);
+        fill(1500, 1560, 12, 30, 230);
+        fill(700, 1200, 200, 260, 220);
+        fill(200, 620, 700, 1000, 170);
+        v
+    }
+
+    #[test]
+    fn a_dark_app_next_to_the_bars() {
+        let p = dark_ipad(5);
+        let Bars::Found(a) = find_bars(&p, 1920, 1920, 1080) else {
+            panic!("bars expected");
+        };
+        assert_eq!((a.x, a.w, a.y, a.h), (175, 1570, 0, 1080));
+        // Through a JPEG.
+        let mut i420 = p.clone();
+        i420.resize(1920 * 1080 * 3 / 2, 128);
+        let jpeg = crate::video::jpeg_enc::JpegEncoder::new(80)
+            .encode_i420(&i420, 1920, 1080)
+            .unwrap();
+        let Bars::Found(a) = find_bars_jpeg(&jpeg) else {
+            panic!("bars expected");
+        };
+        assert!(a.x.abs_diff(175) <= 3 && a.w.abs_diff(1570) <= 6, "{a:?}");
+        assert_eq!((a.y, a.h), (0, 1080));
+        // Content as black as the bars: the narrower side (the video, 23 px in) is the bar for
+        // this picture alone, and the session's earlier, narrower bars stay.
+        let Bars::Found(dark) = find_bars(&dark_ipad(0), 1920, 1920, 1080) else {
+            panic!("bars expected");
+        };
+        assert_eq!(dark.x, 200);
+        let before = Screen {
+            width: 1920,
+            height: 1080,
+            area: Area {
+                x: 175,
+                y: 0,
+                w: 1570,
+                h: 1080,
+            },
+        };
+        assert_eq!(
+            next_screen(1920, 1080, Bars::Found(dark), Some(before)),
+            before
+        );
     }
 
     #[test]
@@ -585,6 +718,27 @@ mod tests {
             next_screen(1920, 1080, Bars::None, Some(s)),
             Screen::full(1920, 1080)
         );
+        // Narrower bars are taken at once; much wider ones are a new shape (portrait).
+        let narrower = Area {
+            x: 170,
+            y: 0,
+            w: 1580,
+            h: 1080,
+        };
+        assert_eq!(
+            next_screen(1920, 1080, Bars::Found(narrower), Some(s)).area,
+            narrower
+        );
+        let portrait = Area {
+            x: 586,
+            y: 0,
+            w: 748,
+            h: 1080,
+        };
+        assert_eq!(
+            next_screen(1920, 1080, Bars::Found(portrait), Some(s)).area,
+            portrait
+        );
         // An odd frame: the decoder's even size never leaves the area outside it.
         let odd = next_screen(
             1919,
@@ -610,9 +764,16 @@ mod tests {
     #[test]
     fn a_click_arrives_rests_and_holds() {
         let s = Screen::full(1000, 1000);
-        let p = click_plan(&s, Some((500, 400)), MouseButton::Left, 1);
+        let p = click_plan(
+            &s,
+            Some((500, 400)),
+            MouseButton::Left,
+            1,
+            timing::SETTLE,
+            timing::HOLD,
+        );
         let n = timing::GLIDE_STEPS as usize + 1;
-        assert_eq!(p.len(), n + 2);
+        assert_eq!(p.len(), n + 3);
         // Several moves, ending exactly on the point, none of them after the press.
         assert!(p[..n]
             .iter()
@@ -621,15 +782,20 @@ mod tests {
         assert_eq!(p[n - 1].ev, HidEvent::MouseAbs { x: wx, y: wy });
         assert_ne!(p[0].ev, p[n - 1].ev, "a glide, not a jump");
         assert!(p[1..n].iter().all(|s| s.wait == timing::GLIDE_STEP));
-        assert_eq!(p[n], step(timing::SETTLE, btn(true)));
-        assert_eq!(p[n + 1], step(timing::HOLD, btn(false)));
+        // The point again right before the press, as the page sends it.
+        assert_eq!(
+            p[n],
+            step(timing::SETTLE, HidEvent::MouseAbs { x: wx, y: wy })
+        );
+        assert_eq!(p[n + 1], step(Duration::ZERO, btn(true)));
+        assert_eq!(p[n + 2], step(timing::HOLD, btn(false)));
         assert!(timing::SETTLE >= Duration::from_millis(100));
         assert!(
             timing::HOLD >= Duration::from_millis(50) && timing::HOLD <= Duration::from_millis(150)
         );
 
         // Double click where the pointer is: no move, presses apart by the gap.
-        let p = click_plan(&s, None, MouseButton::Left, 2);
+        let p = click_plan(&s, None, MouseButton::Left, 2, timing::SETTLE, timing::HOLD);
         assert_eq!(
             p,
             vec![
@@ -650,7 +816,19 @@ mod tests {
                 h: 1080,
             },
         };
-        let p = click_plan(&ipad, Some((180, 2)), MouseButton::Left, 1);
+        let p = click_plan(
+            &ipad,
+            Some((180, 2)),
+            MouseButton::Left,
+            1,
+            timing::SETTLE,
+            Duration::from_millis(800),
+        );
+        assert_eq!(
+            p.last().unwrap().wait,
+            Duration::from_millis(800),
+            "hold_ms"
+        );
         let (cx, cy) = ipad.wire(177.0, 0.0);
         assert_eq!(p[0].ev, HidEvent::MouseAbs { x: cx, y: cy });
     }

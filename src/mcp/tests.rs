@@ -737,26 +737,19 @@ async fn keyboard_and_mouse_tools_reach_the_hid() {
     assert!(first_press >= 2, "the pointer glides there: {ev:?}");
     let (x, y) = screen.wire(99.0, 0.0);
     assert_eq!(ev[first_press - 1], HidEvent::MouseAbs { x, y });
-    // Press, release, press, release; nothing moves in between.
+    // Press, release, the point again (as the page sends it with a press), press, release.
+    let press = |down| HidEvent::MouseButton {
+        button: MouseButton::Left,
+        down,
+    };
     assert_eq!(
         ev[first_press..],
         [
-            HidEvent::MouseButton {
-                button: MouseButton::Left,
-                down: true
-            },
-            HidEvent::MouseButton {
-                button: MouseButton::Left,
-                down: false
-            },
-            HidEvent::MouseButton {
-                button: MouseButton::Left,
-                down: true
-            },
-            HidEvent::MouseButton {
-                button: MouseButton::Left,
-                down: false
-            },
+            press(true),
+            press(false),
+            HidEvent::MouseAbs { x, y },
+            press(true),
+            press(false)
         ]
     );
     let r = call_tool(

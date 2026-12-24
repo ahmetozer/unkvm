@@ -164,8 +164,8 @@ pub const TOOLS: &[Tool] = &[
         title: "Click",
         description: "Click a mouse button, at x, y (pixels of the latest screenshot) when \
             given, else where the pointer is. count 2 is a double click. The pointer glides \
-            onto the point and rests before the press, and the button is held 0.1 s, as a hand \
-            clicks (some targets, iPadOS, ignore faster clicks).",
+            onto the point and rests before the press, and the button is held 0.12 s, as a hand \
+            clicks. hold_ms makes a long press.",
         schema: || {
             let mut v = xy(false);
             v["properties"]["button"] = json!({
@@ -174,6 +174,14 @@ pub const TOOLS: &[Tool] = &[
             });
             v["properties"]["count"] =
                 json!({ "type": "integer", "minimum": 1, "maximum": 3, "default": 1 });
+            v["properties"]["hold_ms"] = json!({
+                "type": "integer", "minimum": 0, "maximum": 5000, "default": 120,
+                "description": "How long each press is held, ms (long press: 800 or more)."
+            });
+            v["properties"]["settle_ms"] = json!({
+                "type": "integer", "minimum": 0, "maximum": 2000, "default": 150,
+                "description": "Rest between arriving at x, y and the press, ms."
+            });
             v
         },
         read_only: false,
@@ -788,7 +796,19 @@ async fn mouse_click(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
         Some((_, s)) => s,
         None => screen_of(ctx).unwrap_or(pointer::Screen::full(1, 1)),
     };
-    let plan = pointer::click_plan(&screen, at.map(|(p, _)| p), button, count);
+    let ms = |k: &str, d: Duration, max: u64| {
+        args[k]
+            .as_u64()
+            .map_or(d, |v| Duration::from_millis(v.min(max)))
+    };
+    let plan = pointer::click_plan(
+        &screen,
+        at.map(|(p, _)| p),
+        button,
+        count,
+        ms("settle_ms", pointer::timing::SETTLE, 2000),
+        ms("hold_ms", pointer::timing::HOLD, 5000),
+    );
     pointer::play(&ctx.deps.ctrl, &plan).await;
     let what = match count {
         1 => "clicked",

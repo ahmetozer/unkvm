@@ -66,24 +66,35 @@ the helper's drive, reached over the link exactly as the web UI's.
 shape differs from the capture's arrives with black bars: an iPad mirrored over HDMI is its
 own picture in the middle of a 1920x1080 frame, with bars left and right. The absolute pointer
 spans the target's own screen, which is the picture inside the bars, so `screenshot` looks for
-bars (left and right, top and bottom, or both; uniform near-black, about even on both sides, as
-the web page's picture-shape measurement does) and the mouse tools map a pixel through the
+bars (left and right, top and bottom, or both) and the mouse tools map a pixel through the
 picture inside them. The screenshot's text then says where the picture is (`x 175..1744, y
-0..1079`), and a point on the bars is refused with that range. A black or unclear screenshot of
-the same size keeps the bars found before. Without bars the whole image is the pointer's range,
-as before. When dark edges of the target's own screen are taken for bars (a full-screen video
-with its own black bars), `screenshot` with `area: "full"` turns the detection off for that
-screenshot. `[hid] pointer_area` applies after this, as for the page.
+0..1079`), and a point on the bars is refused with that range. How the bars are found:
 
-**Timing.** A click is played as a hand makes it: the pointer glides onto the point in 5 moves
-12 ms apart (from 10 px up and left; the last move is exactly the point), rests 150 ms, the button
-is held 100 ms; a double or triple click waits 120 ms between a release and the next press.
-`mouse_move` glides the same way and `mouse_scroll` at x, y rests before the wheel. iPadOS acted
-on none of the first version's clicks (a single jump of the pointer, 90 ms, a 40 ms press) while
-the same clicks worked on macOS. `mouse_drag` arrives the same way, presses, waits 80 ms, then
-moves through the path with moves at most `spacing` pixels apart (default 6) and `step_ms` apart
-(default 8), waits 80 ms and releases; at most 1000 points, 20000 moves and 60 s. A button still
-down when a call is cancelled (the client went away) is released.
+- Lines at the bars' own level (the frame's corners, plus 3) are bar first: a dark app next to
+  a bar (iPadOS dark mode, #050505) is dark, but brighter than the black the source's output
+  draws. When nothing is found that way (noisy bars, or none), every near-black line counts,
+  as in the web page's picture-shape measurement.
+- The bar is the narrower side on both sides (the source is centred; dark content can only
+  make one side look wider), and a side without a bar means no bars on that axis.
+- A black or unclear screenshot of the same size keeps the bars found before, and bars that
+  grew by at most 4 % of the frame keep the narrower ones before them (the narrowest seen is
+  the real one). A bigger change is a new shape (a tablet turned to portrait).
+
+Without bars the whole image is the pointer's range, as before. When dark edges of the
+target's own screen are taken for bars (a full-screen video with its own black bars),
+`screenshot` with `area: "full"` turns the detection off for that screenshot. `[hid]
+pointer_area` applies after this, as for the page.
+
+**Timing.** A click is played as a hand makes it in the web page: the pointer glides onto the
+point in 9 moves 16 ms apart (one per frame, from 40 px up and left; the last move is exactly
+the point), rests 150 ms (`settle_ms`), the point is sent again right before the press (the page
+sends the position with every press), and the button is held 120 ms (`hold_ms`; 800 or more is
+a long press); a double or triple click waits 120 ms between a release and the next press.
+`mouse_move` glides the same way and `mouse_scroll` at x, y rests before the wheel.
+`mouse_drag` arrives the same way, presses, waits 80 ms, then moves through the path with moves
+at most `spacing` pixels apart (default 6) and `step_ms` apart (default 8), waits 80 ms and
+releases; at most 1000 points, 20000 moves and 60 s. A button still down when a call is
+cancelled (the client went away) is released.
 
 ## Access
 
