@@ -8,6 +8,7 @@
 
 use super::config::{Scope, Scopes};
 use super::hub::{Hub, LoginState};
+use super::pointer;
 use crate::hid::{HidEvent, Key, MouseButton};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -19,8 +20,6 @@ const GRAB_WITHIN: Duration = Duration::from_secs(8);
 /// `unkvm_login` called again with a code pending waits this long for the decision.
 const LOGIN_WAIT: Duration = Duration::from_secs(60);
 const KEY_HOLD: Duration = Duration::from_millis(60);
-const CLICK_HOLD: Duration = Duration::from_millis(40);
-const CLICK_GAP: Duration = Duration::from_millis(90);
 /// Longest text for `type_text`, characters.
 pub const MAX_TEXT: usize = 16 * 1024;
 
@@ -79,8 +78,24 @@ pub const TOOLS: &[Tool] = &[
         scope: Some(Scope::View),
         title: "Screenshot of the target",
         description: "A JPEG of the target computer's screen as the KVM captures it, with its \
-            size. The mouse tools take coordinates in pixels of the latest screenshot.",
-        schema: no_args,
+            size. The mouse tools take coordinates in pixels of the latest screenshot. When the \
+            target's picture has black bars around it (a tablet or a different shape than the \
+            capture), the text says where the picture is: the pointer reaches only that part, \
+            and coordinates are mapped through it.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "area": {
+                        "type": "string", "enum": ["auto", "full"], "default": "auto",
+                        "description": "auto: find black bars around the target's picture and \
+                            map the mouse through the picture inside them. full: the pointer \
+                            spans the whole image (when dark edges of the target's own screen \
+                            are taken for bars, e.g. a full-screen video)."
+                    }
+                }
+            })
+        },
         read_only: true,
     },
     Tool {
@@ -138,7 +153,8 @@ pub const TOOLS: &[Tool] = &[
         scope: Some(Scope::Control),
         title: "Move the mouse",
         description: "Move the target's pointer to x, y: pixels of the latest screenshot (take \
-            one first). Needs the absolute pointer.",
+            one first), on the target's picture (inside any black bars). Needs the absolute \
+            pointer.",
         schema: || xy(true),
         read_only: false,
     },
@@ -147,7 +163,9 @@ pub const TOOLS: &[Tool] = &[
         scope: Some(Scope::Control),
         title: "Click",
         description: "Click a mouse button, at x, y (pixels of the latest screenshot) when \
-            given, else where the pointer is. count 2 is a double click.",
+            given, else where the pointer is. count 2 is a double click. The pointer glides \
+            onto the point and rests before the press, and the button is held 0.1 s, as a hand \
+            clicks (some targets, iPadOS, ignore faster clicks).",
         schema: || {
             let mut v = xy(false);
             v["properties"]["button"] = json!({
@@ -173,6 +191,45 @@ pub const TOOLS: &[Tool] = &[
                 json!({ "type": "integer", "minimum": 1, "maximum": 50, "default": 3 });
             v["required"] = json!(["direction"]);
             v
+        },
+        read_only: false,
+    },
+    Tool {
+        name: "mouse_drag",
+        scope: Some(Scope::Control),
+        title: "Drag",
+        description: "Press a mouse button at the first point of a path, move through every \
+            point holding it, release at the last: drag and drop, selecting, drawing (e.g. a \
+            stroke in a drawing app). Points are pixels of the latest screenshot, on the \
+            target's picture. Moves between the points are filled in at most `spacing` pixels \
+            apart, `step_ms` apart, so strokes are smooth; give more points for curves.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "array", "minItems": 2, "maxItems": 1000,
+                        "items": {
+                            "type": "array", "minItems": 2, "maxItems": 2,
+                            "items": { "type": "integer", "minimum": 0 }
+                        },
+                        "description": "[[x, y], ...]: pixels of the latest screenshot."
+                    },
+                    "button": {
+                        "type": "string", "enum": ["left", "right", "middle", "back", "forward"],
+                        "default": "left"
+                    },
+                    "spacing": {
+                        "type": "integer", "minimum": 1, "maximum": 200, "default": 6,
+                        "description": "Largest move between two reports, pixels."
+                    },
+                    "step_ms": {
+                        "type": "integer", "minimum": 0, "maximum": 200, "default": 8,
+                        "description": "Time between two moves, milliseconds."
+                    }
+                },
+                "required": ["path"]
+            })
         },
         read_only: false,
     },
@@ -291,13 +348,14 @@ pub struct Ctx<'a> {
 pub async fn call(ctx: &Ctx<'_>, tool: &Tool, args: &Value) -> Outcome {
     let r = match tool.name {
         "unkvm_login" => Ok(login(ctx).await),
-        "screenshot" => screenshot(ctx).await,
+        "screenshot" => screenshot(ctx, args).await,
         "status" => status(ctx).await,
         "type_text" => type_text(ctx, args).await,
         "press_keys" => press_keys(ctx, args).await,
-        "mouse_move" => mouse_move(ctx, args),
+        "mouse_move" => mouse_move(ctx, args).await,
         "mouse_click" => mouse_click(ctx, args).await,
         "mouse_scroll" => mouse_scroll(ctx, args).await,
+        "mouse_drag" => mouse_drag(ctx, args).await,
         "media_list" => media_list(ctx).await,
         "media_insert" => media_insert(ctx, args).await,
         "media_eject" => media_eject(ctx).await,
@@ -386,7 +444,12 @@ async fn login(ctx: &Ctx<'_>) -> Outcome {
     login_text(ctx, &now)
 }
 
-async fn screenshot(ctx: &Ctx<'_>) -> Result<Outcome, String> {
+async fn screenshot(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
+    let full = match args["area"].as_str().unwrap_or("auto") {
+        "auto" => false,
+        "full" => true,
+        a => return Err(format!("area must be \"auto\" or \"full\", not {a:?}")),
+    };
     let p = ctx
         .deps
         .pipeline
@@ -396,7 +459,25 @@ async fn screenshot(ctx: &Ctx<'_>) -> Result<Outcome, String> {
         .grab(GRAB_WITHIN)
         .await
         .map_err(|e| format!("no screenshot: {e:#}"))?;
-    ctx.hub.set_screen(ctx.session, f.width, f.height);
+    let screen = if full {
+        pointer::Screen::full(f.width, f.height)
+    } else {
+        let jpeg = f.data.clone();
+        let bars = tokio::task::spawn_blocking(move || pointer::find_bars_jpeg(&jpeg))
+            .await
+            .unwrap_or(pointer::Bars::Unsure);
+        pointer::next_screen(f.width, f.height, bars, ctx.hub.screen(ctx.session))
+    };
+    ctx.hub.set_screen(ctx.session, screen);
+    let area = if screen.has_bars() {
+        format!(
+            " The target's picture is {} of this image, with black bars around it: the pointer \
+             reaches only that part, and coordinates are mapped through it.",
+            screen.describe_area()
+        )
+    } else {
+        String::new()
+    };
     let v = ctx.deps.ctrl.video();
     let signal = serde_json::to_value(v.signal)
         .ok()
@@ -413,13 +494,23 @@ async fn screenshot(ctx: &Ctx<'_>) -> Result<Outcome, String> {
                 "type": "text",
                 "text": format!(
                     "Screen {}x{} (video signal: {}). Mouse coordinates are pixels of this image, \
-                     0,0 at the top left.",
+                     0,0 at the top left.{area}",
                     f.width, f.height, if signal.is_empty() { "?" } else { &signal }
                 )
             }),
         ],
         is_error: false,
-        detail: format!("{}x{}, {} kB", f.width, f.height, f.data.len() / 1024),
+        detail: format!(
+            "{}x{}, {} kB{}",
+            f.width,
+            f.height,
+            f.data.len() / 1024,
+            if screen.has_bars() {
+                format!(", picture {}", screen.describe_area())
+            } else {
+                String::new()
+            }
+        ),
     })
 }
 
@@ -624,57 +715,48 @@ async fn press_keys(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
     Ok(Outcome::text(format!("Pressed {text}."), text))
 }
 
-/// A pixel of a `size` wide picture as the HID's absolute range (its centre).
-pub fn to_wire(px: u32, size: u32) -> i16 {
-    let n = ((f64::from(px) + 0.5) / f64::from(size.max(1))).clamp(0.0, 1.0);
-    (n * 65535.0 - 32768.0).round().clamp(-32768.0, 32767.0) as i16
-}
-
-fn screen_of(ctx: &Ctx<'_>) -> Option<(u32, u32)> {
+fn screen_of(ctx: &Ctx<'_>) -> Option<pointer::Screen> {
     ctx.hub.screen(ctx.session).or_else(|| {
         let v = ctx.deps.ctrl.video();
-        (v.width > 0 && v.height > 0).then_some((v.width, v.height))
+        (v.width > 0 && v.height > 0).then(|| pointer::Screen::full(v.width, v.height))
     })
 }
 
-/// Move to `x`, `y` of the args, when both are given. The position moved to, if any.
-fn move_to(ctx: &Ctx<'_>, args: &Value, required: bool) -> Result<Option<(u32, u32)>, String> {
+fn need_screen(ctx: &Ctx<'_>) -> Result<pointer::Screen, String> {
+    screen_of(ctx).ok_or_else(|| "the screen size is not known yet: take a screenshot first".into())
+}
+
+fn need_absolute(ctx: &Ctx<'_>) -> Result<(), String> {
+    if ctx.deps.ctrl.pointer_absolute() {
+        return Ok(());
+    }
+    Err(
+        "the pointer is relative now (mouse mode); moving to a position needs the absolute \
+         pointer ([hid] pointer, or the backend's mouse mode)"
+            .into(),
+    )
+}
+
+/// A point of the latest screenshot and that screenshot's geometry.
+type At = ((u32, u32), pointer::Screen);
+
+/// `x`, `y` of the args, checked against the screen, when both are given.
+fn point(ctx: &Ctx<'_>, args: &Value, required: bool) -> Result<Option<At>, String> {
     let (x, y) = (args["x"].as_u64(), args["y"].as_u64());
     let (x, y) = match (x, y) {
         (Some(x), Some(y)) => (x, y),
         (None, None) if !required => return Ok(None),
         _ => return Err("give both x and y (integers, pixels of the latest screenshot)".into()),
     };
-    let (w, h) =
-        screen_of(ctx).ok_or("the screen size is not known yet: take a screenshot first")?;
-    if x >= u64::from(w) || y >= u64::from(h) {
-        return Err(format!("{x},{y} is outside the {w}x{h} screen"));
-    }
-    if !ctx.deps.ctrl.pointer_absolute() {
-        return Err(
-            "the pointer is relative now (mouse mode); moving to a position needs the absolute \
-             pointer ([hid] pointer, or the backend's mouse mode)"
-                .into(),
-        );
-    }
-    let (x, y) = (x as u32, y as u32);
-    ctx.deps.ctrl.inject(HidEvent::MouseAbs {
-        x: to_wire(x, w),
-        y: to_wire(y, h),
-    });
-    Ok(Some((x, y)))
+    let screen = need_screen(ctx)?;
+    let p = screen.check(x, y)?;
+    need_absolute(ctx)?;
+    Ok(Some((p, screen)))
 }
 
-fn mouse_move(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
-    let (x, y) = move_to(ctx, args, true)?.expect("required");
-    Ok(Outcome::text(
-        format!("Pointer at {x},{y}."),
-        format!("{x},{y}"),
-    ))
-}
-
-async fn mouse_click(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
-    let button = match args["button"].as_str().unwrap_or("left") {
+fn button_of(args: &Value) -> Result<(MouseButton, &str), String> {
+    let name = args["button"].as_str().unwrap_or("left");
+    let b = match name {
         "left" => MouseButton::Left,
         "right" => MouseButton::Right,
         "middle" => MouseButton::Middle,
@@ -682,45 +764,38 @@ async fn mouse_click(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
         "forward" => MouseButton::Forward,
         b => return Err(format!("unknown button {b:?}")),
     };
-    let count = args["count"].as_u64().unwrap_or(1).clamp(1, 3);
-    let at = move_to(ctx, args, false)?;
-    if at.is_some() {
-        tokio::time::sleep(CLICK_GAP).await;
-    }
-    struct Release<'a>(&'a crate::control::Control, MouseButton, bool);
-    impl Drop for Release<'_> {
-        fn drop(&mut self) {
-            if self.2 {
-                self.0.inject(HidEvent::MouseButton {
-                    button: self.1,
-                    down: false,
-                });
-            }
-        }
-    }
-    let mut g = Release(&ctx.deps.ctrl, button, false);
-    for i in 0..count {
-        if i > 0 {
-            tokio::time::sleep(CLICK_GAP).await;
-        }
-        ctx.deps
-            .ctrl
-            .inject(HidEvent::MouseButton { button, down: true });
-        g.2 = true;
-        tokio::time::sleep(CLICK_HOLD).await;
-        ctx.deps.ctrl.inject(HidEvent::MouseButton {
-            button,
-            down: false,
-        });
-        g.2 = false;
-    }
-    let name = args["button"].as_str().unwrap_or("left");
+    Ok((b, name))
+}
+
+async fn mouse_move(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
+    let ((x, y), screen) = point(ctx, args, true)?.expect("required");
+    pointer::play(
+        &ctx.deps.ctrl,
+        &pointer::arrive(&screen, f64::from(x), f64::from(y)),
+    )
+    .await;
+    Ok(Outcome::text(
+        format!("Pointer at {x},{y}."),
+        format!("{x},{y}"),
+    ))
+}
+
+async fn mouse_click(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
+    let (button, name) = button_of(args)?;
+    let count = args["count"].as_u64().unwrap_or(1).clamp(1, 3) as u32;
+    let at = point(ctx, args, false)?;
+    let screen = match at {
+        Some((_, s)) => s,
+        None => screen_of(ctx).unwrap_or(pointer::Screen::full(1, 1)),
+    };
+    let plan = pointer::click_plan(&screen, at.map(|(p, _)| p), button, count);
+    pointer::play(&ctx.deps.ctrl, &plan).await;
     let what = match count {
         1 => "clicked",
         2 => "double-clicked",
         _ => "triple-clicked",
     };
-    let pos = at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"));
+    let pos = at.map_or(String::new(), |((x, y), _)| format!(" at {x},{y}"));
     Ok(Outcome::text(
         format!("{} {what}{pos}.", capitalise(name)),
         format!("{name} x{count}{pos}"),
@@ -741,16 +816,70 @@ async fn mouse_scroll(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
         _ => return Err("direction must be \"up\" or \"down\"".into()),
     };
     let steps = args["steps"].as_u64().unwrap_or(3).clamp(1, 50);
-    let at = move_to(ctx, args, false)?;
-    for _ in 0..steps {
-        ctx.deps.ctrl.inject(HidEvent::Wheel { dy });
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    let at = point(ctx, args, false)?;
+    let mut plan = Vec::new();
+    let mut wait = Duration::ZERO;
+    if let Some(((x, y), screen)) = at {
+        plan = pointer::arrive(&screen, f64::from(x), f64::from(y));
+        wait = pointer::timing::SETTLE;
     }
+    for _ in 0..steps {
+        plan.push(pointer::Step {
+            wait,
+            ev: HidEvent::Wheel { dy },
+        });
+        wait = pointer::timing::WHEEL_STEP;
+    }
+    pointer::play(&ctx.deps.ctrl, &plan).await;
     let dir = if dy > 0 { "up" } else { "down" };
-    let pos = at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"));
+    let pos = at.map_or(String::new(), |((x, y), _)| format!(" at {x},{y}"));
     Ok(Outcome::text(
         format!("Scrolled {dir} {steps} step(s){pos}."),
         format!("{dir} {steps}{pos}"),
+    ))
+}
+
+async fn mouse_drag(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
+    let (button, name) = button_of(args)?;
+    let raw = args["path"]
+        .as_array()
+        .ok_or("path must be a list of [x, y] points")?;
+    if raw.len() > 1000 {
+        return Err("a path has at most 1000 points".into());
+    }
+    let screen = need_screen(ctx)?;
+    let mut path = Vec::with_capacity(raw.len());
+    for (i, p) in raw.iter().enumerate() {
+        let xy = match p.as_array().map(|a| a.as_slice()) {
+            Some([x, y]) => x.as_u64().zip(y.as_u64()),
+            _ => None,
+        };
+        let (x, y) = xy.ok_or_else(|| format!("point {i} must be [x, y], integers"))?;
+        path.push(screen.check(x, y).map_err(|e| format!("point {i}: {e}"))?);
+    }
+    need_absolute(ctx)?;
+    let spacing = args["spacing"].as_u64().unwrap_or(6).clamp(1, 200) as f64;
+    let every = Duration::from_millis(args["step_ms"].as_u64().unwrap_or(8).min(200));
+    let plan = pointer::drag_plan(&screen, &path, button, spacing, every)?;
+    pointer::play(&ctx.deps.ctrl, &plan).await;
+    let (a, b) = (path[0], path[path.len() - 1]);
+    Ok(Outcome::text(
+        format!(
+            "Dragged with the {name} button from {},{} to {},{} through {} point(s).",
+            a.0,
+            a.1,
+            b.0,
+            b.1,
+            path.len()
+        ),
+        format!(
+            "{name} {},{} -> {},{} ({} points)",
+            a.0,
+            a.1,
+            b.0,
+            b.1,
+            path.len()
+        ),
     ))
 }
 

@@ -5,8 +5,9 @@
 
 use super::config::{McpConfig, Scope, Scopes, TokenEntry};
 use super::hub::{self, DecideError, Hub, LoginState};
+use super::pointer::{self, Screen};
 use super::*;
-use crate::hid::{HidEvent, Key, MockHid};
+use crate::hid::{HidEvent, Key, MockHid, MouseButton};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::Request;
 use http_body_util::BodyExt;
@@ -502,7 +503,8 @@ async fn pairing_approve_is_single_use_and_opens_the_tools() {
             "press_keys",
             "mouse_move",
             "mouse_click",
-            "mouse_scroll"
+            "mouse_scroll",
+            "mouse_drag"
         ]
     );
     // The code is used up.
@@ -715,7 +717,8 @@ async fn keyboard_and_mouse_tools_reach_the_hid() {
     )
     .await;
     assert!(text(&r).contains("screenshot first"), "{}", text(&r));
-    t.mcp.hub().set_screen(&sid, 100, 50);
+    let screen = Screen::full(100, 50);
+    t.mcp.hub().set_screen(&sid, screen);
     let before = t.hid.events().len();
     let r = call_tool(
         &t.app,
@@ -727,22 +730,35 @@ async fn keyboard_and_mouse_tools_reach_the_hid() {
     .await;
     assert_eq!(r.body["result"]["isError"], false, "{:?}", r.body);
     let ev = t.hid.events()[before..].to_vec();
-    assert_eq!(
-        ev[0],
-        HidEvent::MouseAbs {
-            x: tools::to_wire(99, 100),
-            y: tools::to_wire(0, 50)
-        }
-    );
-    let presses = ev
+    let first_press = ev
         .iter()
-        .filter(|e| matches!(e, HidEvent::MouseButton { down: true, .. }))
-        .count();
-    assert_eq!(presses, 2);
-    assert!(matches!(
-        ev.last(),
-        Some(HidEvent::MouseButton { down: false, .. })
-    ));
+        .position(|e| matches!(e, HidEvent::MouseButton { down: true, .. }))
+        .unwrap();
+    assert!(first_press >= 2, "the pointer glides there: {ev:?}");
+    let (x, y) = screen.wire(99.0, 0.0);
+    assert_eq!(ev[first_press - 1], HidEvent::MouseAbs { x, y });
+    // Press, release, press, release; nothing moves in between.
+    assert_eq!(
+        ev[first_press..],
+        [
+            HidEvent::MouseButton {
+                button: MouseButton::Left,
+                down: true
+            },
+            HidEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false
+            },
+            HidEvent::MouseButton {
+                button: MouseButton::Left,
+                down: true
+            },
+            HidEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false
+            },
+        ]
+    );
     let r = call_tool(
         &t.app,
         &sid,
@@ -752,6 +768,87 @@ async fn keyboard_and_mouse_tools_reach_the_hid() {
     )
     .await;
     assert!(text(&r).contains("outside"), "{}", text(&r));
+
+    // A pillarboxed picture (an iPad mirrored): the pointer's range is the picture's.
+    let ipad = Screen {
+        width: 1920,
+        height: 1080,
+        area: pointer::Area {
+            x: 177,
+            y: 0,
+            w: 1568,
+            h: 1080,
+        },
+    };
+    t.mcp.hub().set_screen(&sid, ipad);
+    let r = call_tool(
+        &t.app,
+        &sid,
+        Some(TOKEN),
+        "mouse_move",
+        json!({"x": 100, "y": 5}),
+    )
+    .await;
+    assert!(text(&r).contains("black bars"), "{}", text(&r));
+    let before = t.hid.events().len();
+    call_tool(
+        &t.app,
+        &sid,
+        Some(TOKEN),
+        "mouse_move",
+        json!({"x": 1305, "y": 540}),
+    )
+    .await;
+    let Some(&HidEvent::MouseAbs { x, .. }) = t.hid.events().last() else {
+        panic!("a move");
+    };
+    assert!(t.hid.events().len() > before + 1);
+    let landed = 177.0 + (f64::from(x) + 32768.0) / 65535.0 * 1568.0;
+    assert!((landed - 1305.5).abs() < 0.1, "{landed}");
+
+    // A drag: press at the first point, moves with the button held, release at the last.
+    let before = t.hid.events().len();
+    let r = call_tool(
+        &t.app,
+        &sid,
+        Some(TOKEN),
+        "mouse_drag",
+        json!({"path": [[400, 300], [460, 300], [460, 340]], "spacing": 10, "step_ms": 0}),
+    )
+    .await;
+    assert_eq!(r.body["result"]["isError"], false, "{:?}", r.body);
+    let ev = t.hid.events()[before..].to_vec();
+    let down = ev
+        .iter()
+        .position(|e| matches!(e, HidEvent::MouseButton { down: true, .. }))
+        .unwrap();
+    assert_eq!(
+        ev.last(),
+        Some(&HidEvent::MouseButton {
+            button: MouseButton::Left,
+            down: false
+        })
+    );
+    let held = &ev[down + 1..ev.len() - 1];
+    assert_eq!(held.len(), 10, "{held:?}");
+    assert!(held.iter().all(|e| matches!(e, HidEvent::MouseAbs { .. })));
+    let (x, y) = ipad.wire(460.0, 340.0);
+    assert_eq!(held[9], HidEvent::MouseAbs { x, y });
+    let r = call_tool(
+        &t.app,
+        &sid,
+        Some(TOKEN),
+        "mouse_drag",
+        json!({"path": [[400, 300], [50, 300]]}),
+    )
+    .await;
+    assert!(
+        text(&r).contains("point 1") && text(&r).contains("black bars"),
+        "{}",
+        text(&r)
+    );
+
+    t.mcp.hub().set_screen(&sid, screen);
     let before = t.hid.events().len();
     call_tool(
         &t.app,
@@ -769,6 +866,7 @@ async fn keyboard_and_mouse_tools_reach_the_hid() {
     let log = t.mcp.hub().snapshot().log;
     assert_eq!(log.len(), 5, "log_size");
     assert_eq!(log[0].tool, "mouse_scroll");
+    assert_eq!(log[1].tool, "mouse_drag");
     assert!(log.iter().all(|e| !e.detail.contains("Hi")));
     let _ = &t.ctrl;
 }
@@ -791,9 +889,10 @@ fn key_names_and_coordinates() {
     assert!(tools::parse_combos("ctrl++").is_err());
     assert!(tools::parse_combos("").is_err());
     assert!(tools::parse_combos("f25").is_err());
-    assert!(tools::to_wire(0, 1).abs() <= 1, "the middle");
-    assert!(tools::to_wire(0, 1000) < -32700);
-    assert!(tools::to_wire(999, 1000) > 32700);
+    let wire = |x: u32, size: u32| Screen::full(size, 1).wire(f64::from(x), 0.0).0;
+    assert!(wire(0, 1).abs() <= 1, "the middle");
+    assert!(wire(0, 1000) < -32700);
+    assert!(wire(999, 1000) > 32700);
 }
 
 #[test]

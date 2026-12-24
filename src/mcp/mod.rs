@@ -19,6 +19,7 @@
 
 pub mod config;
 pub mod hub;
+pub mod pointer;
 pub mod token;
 pub mod tools;
 mod ui;

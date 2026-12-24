@@ -40,13 +40,14 @@ access (the NAT/WebRTC tunnel is for the web UI); approving a pairing request is
 
 | Tool | Scope | What it does |
 |---|---|---|
-| `screenshot` | view | a JPEG of the target's screen and its size |
+| `screenshot` | view | a JPEG of the target's screen, its size and where the target's picture is in it (black bars) |
 | `status` | view | video signal and size, keyboard and mouse state, the USB helper, virtual media |
 | `type_text` | control | types text as US-layout key presses (as Paste in the web UI) |
 | `press_keys` | control | key combinations: `ctrl+alt+delete`, `alt+f4`, `meta+r`, `enter`; several separated by spaces |
 | `mouse_move` | control | moves the pointer to x, y in pixels of the latest screenshot |
 | `mouse_click` | control | left, right, middle, back or forward; single, double or triple; at x, y or where the pointer is |
 | `mouse_scroll` | control | wheel up or down by steps, optionally at x, y |
+| `mouse_drag` | control | press at the first point of a path `[[x, y], ...]`, move through the points holding the button, release at the last (drag and drop, drawing) |
 | `media_list` | media | the images in `[media] isodir` and the one inserted |
 | `media_insert` | media | insert an image as a CD-ROM or a removable disk |
 | `media_eject` | media | eject it |
@@ -58,6 +59,31 @@ starts the capture for a moment when nobody is watching. Keys and the pointer go
 as the page's (to the USB helper when it has them), mapped into `[hid] pointer_area` like the
 page's. `mouse_*` with coordinates need the absolute pointer. With a USB helper, virtual media is
 the helper's drive, reached over the link exactly as the web UI's.
+
+### The mouse
+
+**Coordinates.** The mouse tools take pixels of the session's latest screenshot. A source whose
+shape differs from the capture's arrives with black bars: an iPad mirrored over HDMI is its
+own picture in the middle of a 1920x1080 frame, with bars left and right. The absolute pointer
+spans the target's own screen, which is the picture inside the bars, so `screenshot` looks for
+bars (left and right, top and bottom, or both; uniform near-black, about even on both sides, as
+the web page's picture-shape measurement does) and the mouse tools map a pixel through the
+picture inside them. The screenshot's text then says where the picture is (`x 175..1744, y
+0..1079`), and a point on the bars is refused with that range. A black or unclear screenshot of
+the same size keeps the bars found before. Without bars the whole image is the pointer's range,
+as before. When dark edges of the target's own screen are taken for bars (a full-screen video
+with its own black bars), `screenshot` with `area: "full"` turns the detection off for that
+screenshot. `[hid] pointer_area` applies after this, as for the page.
+
+**Timing.** A click is played as a hand makes it: the pointer glides onto the point in 5 moves
+12 ms apart (from 10 px up and left; the last move is exactly the point), rests 150 ms, the button
+is held 100 ms; a double or triple click waits 120 ms between a release and the next press.
+`mouse_move` glides the same way and `mouse_scroll` at x, y rests before the wheel. iPadOS acted
+on none of the first version's clicks (a single jump of the pointer, 90 ms, a 40 ms press) while
+the same clicks worked on macOS. `mouse_drag` arrives the same way, presses, waits 80 ms, then
+moves through the path with moves at most `spacing` pixels apart (default 6) and `step_ms` apart
+(default 8), waits 80 ms and releases; at most 1000 points, 20000 moves and 60 s. A button still
+down when a call is cancelled (the client went away) is released.
 
 ## Access
 

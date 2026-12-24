@@ -138,8 +138,8 @@ struct Sess {
     denied: bool,
     /// The last pairing request expired (reported once).
     expired: bool,
-    /// The size of the last screenshot: the mouse tools' coordinates are in it.
-    screen: Option<(u32, u32)>,
+    /// The last screenshot: the mouse tools' coordinates are in it.
+    screen: Option<super::pointer::Screen>,
 }
 
 impl Sess {
@@ -418,13 +418,13 @@ impl Hub {
             .map(|s| (s.tools.subscribe(), s.closed.subscribe()))
     }
 
-    pub fn set_screen(&self, id: &str, w: u32, h: u32) {
+    pub fn set_screen(&self, id: &str, screen: super::pointer::Screen) {
         if let Some(s) = self.lock().sessions.get_mut(id) {
-            s.screen = Some((w, h));
+            s.screen = Some(screen);
         }
     }
 
-    pub fn screen(&self, id: &str) -> Option<(u32, u32)> {
+    pub fn screen(&self, id: &str) -> Option<super::pointer::Screen> {
         self.lock().sessions.get(id).and_then(|s| s.screen)
     }
 

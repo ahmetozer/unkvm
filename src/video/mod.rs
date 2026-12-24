@@ -15,7 +15,7 @@ mod encoder_select;
 pub mod h264;
 pub mod hw_jpeg;
 pub(crate) mod jpeg;
-mod jpeg_enc;
+pub(crate) mod jpeg_enc;
 mod jpeg_pool;
 pub mod jpeg_tap;
 pub mod m2m;

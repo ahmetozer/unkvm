@@ -26,9 +26,11 @@ First public version.
   a USB helper the drive and images are the helper's and the primary's page drives them over the
   link (uploads streamed with flow control, input first).
 - MCP server for AI clients (`/mcp`, Streamable HTTP, off by default): screenshot, status,
-  typing, key combinations, mouse and virtual media tools; access by a persistent token
-  (`unkvm mcp-token add`) or a one-time pairing code approved in the web UI, also through remote
-  access; connected clients, a disconnect and the recent tool calls in the web UI.
+  typing, key combinations, mouse (move, click, scroll, drag along a path) and virtual media
+  tools, the mouse mapped through the target's picture when the screenshot has black bars
+  around it (an iPad mirrored over HDMI) and clicking with a hand's timing; access by a
+  persistent token (`unkvm mcp-token add`) or a one-time pairing code approved in the web UI,
+  also through remote access; connected clients, a disconnect and the recent tool calls in the web UI.
 - Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.
 - Web UI embedded in the binary: first-run password setup, login, settings panel, installable app.
 - HTTPS with a generated certificate or a local CA (`unkvm tls`).
