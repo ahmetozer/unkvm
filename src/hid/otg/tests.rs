@@ -1010,6 +1010,40 @@ fn press_and_release_carry_the_current_position() {
 }
 
 #[test]
+fn relative_buttons_click_on_the_relative_pointer_where_the_absolute_one_put_it() {
+    let r = rig(true);
+    r.hid.set_relative_buttons(true);
+    let h = &Stepped(&r.hid);
+    h.mouse_abs(1000, -2000);
+    h.mouse_button(MouseButton::Left, true);
+    // A drag: the position still goes out on the absolute pointer, without buttons.
+    h.mouse_abs(0, 0);
+    h.mouse_button(MouseButton::Left, false);
+    h.wheel(-2);
+    let x = remap_abs(1000).to_le_bytes();
+    let y = remap_abs(-2000).to_le_bytes();
+    let mid = 16383u16.to_le_bytes();
+    assert_eq!(
+        r.ptr(),
+        vec![
+            a(&[0, x[0], x[1], y[0], y[1], 0]),
+            r_(&[1, 0, 0, 0]),
+            a(&[0, mid[0], mid[1], mid[0], mid[1], 0]),
+            r_(&[0, 0, 0, 0]),
+            r_(&[0, 0, 0, 0xFE]),
+        ]
+    );
+    // Held across a switch to the relative pointer: nothing to release, the same device.
+    h.mouse_button(MouseButton::Right, true);
+    h.mouse_rel(3, 0);
+    r.hid.clear();
+    assert_eq!(
+        r.ptr(),
+        vec![r_(&[2, 0, 0, 0]), r_(&[2, 3, 0, 0]), r_(&[0, 0, 0, 0])]
+    );
+}
+
+#[test]
 fn relative_pointer_and_switching_without_replug() {
     let r = rig(false);
     let h = &Stepped(&r.hid);

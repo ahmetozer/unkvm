@@ -31,6 +31,8 @@ First public version.
   around it (an iPad mirrored over HDMI) and clicking with a hand's timing; access by a
   persistent token (`unkvm mcp-token add`) or a one-time pairing code approved in the web UI,
   also through remote access; connected clients, a disconnect and the recent tool calls in the web UI.
+- `[hid.otg] relative_buttons`: the absolute pointer's buttons and wheel go out on the relative
+  pointer, for iPadOS, which moves its pointer from an absolute pointer but ignores its buttons.
 - Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.
 - Web UI embedded in the binary: first-run password setup, login, settings panel, installable app.
 - HTTPS with a generated certificate or a local CA (`unkvm tls`).

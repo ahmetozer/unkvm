@@ -67,6 +67,11 @@ pub struct OtgConfig {
     /// absolute and a relative pointer (two HID functions) either way; this is only the
     /// default mode.
     pub relative_mouse: bool,
+    /// With the absolute pointer, send the buttons and the wheel on the relative pointer (with
+    /// no motion) and only the position on the absolute one. For iPadOS: it moves its pointer
+    /// from the absolute pointer but ignores that pointer's buttons (docs/gadget.md). Off by
+    /// default: every other host takes the absolute pointer's own buttons.
+    pub relative_buttons: bool,
     /// Override the keyboard device node (default: found from the gadget).
     pub keyboard_device: PathBuf,
     /// Override the absolute pointer device node (default: found from the gadget).
@@ -114,6 +119,7 @@ impl Default for OtgConfig {
             self_powered: true,
             remote_wakeup: true,
             relative_mouse: false,
+            relative_buttons: false,
             keyboard_device: PathBuf::new(),
             mouse_device: PathBuf::new(),
             mouse_rel_device: PathBuf::new(),
@@ -383,6 +389,8 @@ struct Inner {
     y: u16,
     /// The pointer last used, absolute or relative (buttons and wheel go out on it).
     absolute: bool,
+    /// `relative_buttons`: buttons and wheel always go out on the relative pointer.
+    relative_buttons: bool,
     /// The last keyboard report queued is not all zeros (a release-all has work to do).
     kbd_dirty: bool,
 }
@@ -393,14 +401,40 @@ impl Inner {
         [self.mods, 0, k[0], k[1], k[2], k[3], k[4], k[5]]
     }
 
+    /// The buttons go out on the relative pointer only (`relative_buttons`).
+    fn split(&self) -> bool {
+        self.absolute && self.relative_buttons
+    }
+
     fn pointer_report(&self, dx: i8, dy: i8, wheel: i8) -> PointerReport {
+        if self.split() && wheel != 0 {
+            return self.button_report(wheel);
+        }
         PointerReport {
             absolute: self.absolute,
-            buttons: self.buttons,
+            buttons: if self.split() { 0 } else { self.buttons },
             x: self.x,
             y: self.y,
             dx: if self.absolute { 0 } else { dx },
             dy: if self.absolute { 0 } else { dy },
+            wheel,
+            keep: false,
+        }
+    }
+
+    /// A report that carries the buttons (a press, a release, the wheel): on the pointer in
+    /// use, or with `relative_buttons` on the relative pointer, without motion.
+    fn button_report(&self, wheel: i8) -> PointerReport {
+        if !self.split() {
+            return self.pointer_report(0, 0, wheel);
+        }
+        PointerReport {
+            absolute: false,
+            buttons: self.buttons,
+            x: self.x,
+            y: self.y,
+            dx: 0,
+            dy: 0,
             wheel,
             keep: false,
         }
@@ -738,6 +772,7 @@ impl OtgHid {
             !cfg.relative_mouse,
             Some(gadget),
         );
+        me.set_relative_buttons(cfg.relative_buttons);
         me.microphone = mic;
         me.camera = camera;
         me.media = media;
@@ -834,6 +869,7 @@ impl OtgHid {
                 x: 0,
                 y: 0,
                 absolute,
+                relative_buttons: false,
                 kbd_dirty: false,
             }),
             shared,
@@ -845,6 +881,17 @@ impl OtgHid {
             microphone: None,
             camera: None,
             media: None,
+        }
+    }
+
+    /// See [`OtgConfig::relative_buttons`].
+    pub(crate) fn set_relative_buttons(&self, on: bool) {
+        self.lock().relative_buttons = on;
+        if on {
+            tracing::info!(
+                "hid/otg: the absolute pointer's buttons and wheel go out on the relative pointer \
+                 (relative_buttons)"
+            );
         }
     }
 
@@ -874,7 +921,8 @@ impl OtgHid {
         if i.absolute == absolute {
             return;
         }
-        if i.buttons != 0 {
+        // With `relative_buttons` the buttons are on the relative pointer either way.
+        if i.buttons != 0 && !i.relative_buttons {
             let held = i.buttons;
             i.buttons = 0;
             // The old pointer's last report: no later one would release it, so a full queue
@@ -1132,11 +1180,11 @@ impl HidBackend for OtgHid {
         let bit = button_bit(button);
         if i.buttons & bit != 0 {
             i.buttons &= !bit;
-            self.send_ptr(&i, 0, 0, 0);
+            self.push_ptr(i.button_report(0));
         }
         if down {
             i.buttons |= bit;
-            self.send_ptr(&i, 0, 0, 0);
+            self.push_ptr(i.button_report(0));
         }
     }
 
@@ -1170,7 +1218,7 @@ impl HidBackend for OtgHid {
         }
         if i.buttons != 0 {
             i.buttons = 0;
-            self.send_ptr(&i, 0, 0, 0);
+            self.push_ptr(i.button_report(0));
         }
     }
 

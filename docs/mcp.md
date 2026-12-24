@@ -85,6 +85,10 @@ target's own screen are taken for bars (a full-screen video with its own black b
 `screenshot` with `area: "full"` turns the detection off for that screenshot. `[hid]
 pointer_area` applies after this, as for the page.
 
+**iPadOS.** iPadOS moves its pointer from the absolute pointer but ignores that pointer's
+buttons, the web page's clicks too; set `[hid.otg] relative_buttons = true` on the instance with
+the gadget ([gadget.md](gadget.md)).
+
 **Timing.** A click is played as a hand makes it in the web page: the pointer glides onto the
 point in 9 moves 16 ms apart (one per frame, from 40 px up and left; the last move is exactly
 the point), rests 150 ms (`settle_ms`), the point is sent again right before the press (the page

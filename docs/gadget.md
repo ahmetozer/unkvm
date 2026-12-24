@@ -34,6 +34,7 @@ self_powered = true      # powered hub or own supply
 max_power = 100          # mA
 remote_wakeup = true     # only if the kernel has wakeup_on_write
 relative_mouse = false   # start in relative mode (browser pointer lock)
+relative_buttons = false # absolute pointer's buttons and wheel on the relative one (iPadOS)
 microphone = false       # UAC2 microphone function (see below)
 camera = false           # UVC camera function (see below, camera.md)
 ```
@@ -88,6 +89,22 @@ Why this layout:
   HID function and interrupt IN endpoint (keyboard + 2 pointers = 3 IN of the Zero 2 W's
   7; with the microphone and the camera 5; with the virtual media drive too 6 IN and 1 OUT; HID
   functions 3 of 4).
+- **iPadOS ignores the absolute pointer's buttons** (the web page's clicks and the MCP
+  tools' alike; the pointer moves, a physical USB mouse clicks). Apple's `IOHIDEventDriver`
+  (IOHIDFamily, open source) handles absolute Generic Desktop X/Y of a Mouse collection as a
+  digitizer transducer: `checkMultiAxisElement` excludes Mouse elements, and with no
+  Digitizer collection the pending X/Y get a transducer with a NULL parent (type stylus); the
+  pending Button elements go to that transducer. `createDigitizerTransducerEventForReport`
+  takes `touch` only from Tip Switch or Touch usages and leaves `inRange` false without an In
+  Range usage when not touching, so every event is a digitizer event with touch 0 and the
+  buttons only in its button mask. macOS turns that mask into clicks; iPadOS moves its pointer
+  from the position and acts on no click. `[hid.otg] relative_buttons = true` keeps the
+  position on the absolute pointer and sends the buttons and the wheel on the relative pointer
+  (a boot mouse, which iPadOS takes like a physical mouse) with no motion: iPadOS has one
+  pointer for all its pointing devices, so the press lands where the absolute pointer put it.
+  Off by default (other hosts take the absolute pointer's own buttons). The relative pointer
+  (`[hid] pointer = "relative"`, Settings › Input) clicks on iPadOS too, without absolute
+  positioning.
 - **`no_out_endpoint = 1`** on every HID function when the kernel has it: the keyboard LEDs come
   as SET_REPORT on the control endpoint and are read from `/dev/hidg0`. That saves the OUT
   endpoints (the Zero 2 W's dwc2 has 7 IN and 7 OUT).
