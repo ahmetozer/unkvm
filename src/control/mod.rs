@@ -29,7 +29,7 @@ mod client_log;
 pub mod codec;
 mod dispatch;
 pub mod keep_awake;
-mod paste;
+pub(crate) mod paste;
 mod pointer;
 pub mod wake;
 
@@ -713,55 +713,151 @@ async fn paste_text(
     Query(q): Query<PasteQuery>,
     text: String,
 ) -> Response {
-    let inner = &*ctrl.0;
-    let delay = Duration::from_millis(
-        q.delay_ms
-            .unwrap_or(inner.cfg.paste_delay_ms)
-            .min(PASTE_MAX_DELAY_MS),
-    );
-    let shift = Key::from_web_name("ShiftLeft").expect("key table has ShiftLeft");
-    let _one_at_a_time = inner.paste.lock().await;
-    let mut typed = 0usize;
-    let mut skipped = 0usize;
-    let mut t = Typist {
-        hid: &*inner.hid,
-        down: vec![],
-    };
-    let work = async {
-        for c in text.chars() {
-            let Some((k, sh)) = paste::us_key(c) else {
-                if c != '\r' {
-                    skipped += 1;
+    let r = ctrl
+        .type_text(&text, q.delay_ms, || session.touch(), session.closed())
+        .await;
+    Json(json!({ "typed": r.typed, "skipped": r.skipped, "aborted": r.aborted })).into_response()
+}
+
+/// What [`Control::type_text`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Typed {
+    pub typed: usize,
+    /// Characters not on a US keyboard (carriage returns are not counted).
+    pub skipped: usize,
+    /// `stop` resolved before the end.
+    pub aborted: bool,
+}
+
+impl Control {
+    /// Type `text` as US-layout key presses, one text at a time (all callers together), with
+    /// `delay_ms` (default `control.paste_delay_ms`, at most 1 s) between keys. `touch` runs after
+    /// each key; typing ends early, with every key released, when `stop` resolves (or the future
+    /// is dropped).
+    pub async fn type_text(
+        &self,
+        text: &str,
+        delay_ms: Option<u64>,
+        touch: impl Fn(),
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Typed {
+        let inner = &*self.0;
+        let delay = Duration::from_millis(
+            delay_ms
+                .unwrap_or(inner.cfg.paste_delay_ms)
+                .min(PASTE_MAX_DELAY_MS),
+        );
+        let shift = Key::from_web_name("ShiftLeft").expect("key table has ShiftLeft");
+        let _one_at_a_time = inner.paste.lock().await;
+        let mut typed = 0usize;
+        let mut skipped = 0usize;
+        let mut t = Typist {
+            hid: &*inner.hid,
+            down: vec![],
+        };
+        let work = async {
+            for c in text.chars() {
+                let Some((k, sh)) = paste::us_key(c) else {
+                    if c != '\r' {
+                        skipped += 1;
+                    }
+                    continue;
+                };
+                inner.keep_awake.user_input(None);
+                if sh {
+                    t.press(shift);
                 }
-                continue;
-            };
-            inner.keep_awake.user_input(None);
-            if sh {
-                t.press(shift);
+                t.press(k);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                t.release(k);
+                if sh {
+                    t.release(shift);
+                }
+                typed += 1;
+                touch();
+                if delay.is_zero() {
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep(delay).await;
+                }
             }
-            t.press(k);
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
-            t.release(k);
-            if sh {
-                t.release(shift);
-            }
-            typed += 1;
-            session.touch();
-            if delay.is_zero() {
-                tokio::task::yield_now().await;
-            } else {
-                tokio::time::sleep(delay).await;
-            }
+        };
+        let aborted = tokio::select! {
+            _ = work => false,
+            _ = stop => true,
+        };
+        drop(t);
+        Typed {
+            typed,
+            skipped,
+            aborted,
         }
-    };
-    let aborted = tokio::select! {
-        _ = work => false,
-        _ = session.closed() => true,
-    };
-    drop(t);
-    Json(json!({ "typed": typed, "skipped": skipped, "aborted": aborted })).into_response()
+    }
+
+    /// Press `keys` in order, hold them `hold`, release them in reverse order (a key combination
+    /// such as Ctrl+Alt+Delete). Everything pressed is released also when the future is dropped.
+    pub async fn press_combo(&self, keys: &[Key], hold: Duration) {
+        let inner = &*self.0;
+        let _one_at_a_time = inner.paste.lock().await;
+        inner.keep_awake.user_input(None);
+        let mut t = Typist {
+            hid: &*inner.hid,
+            down: vec![],
+        };
+        for &k in keys {
+            t.press(k);
+        }
+        tokio::time::sleep(hold).await;
+        for &k in keys.iter().rev() {
+            t.release(k);
+        }
+    }
+
+    /// An input event from outside a control socket (the MCP tools): an absolute position is
+    /// a position of the picture, mapped into the pointer area as the page's are.
+    pub fn inject(&self, mut ev: HidEvent) {
+        let inner = &*self.0;
+        if let HidEvent::MouseAbs { x, y } = ev {
+            let (x, y) = inner.map_abs(x, y);
+            ev = HidEvent::MouseAbs { x, y };
+            *inner.last_abs.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+        }
+        inner.keep_awake.user_input(Some(&ev));
+        let h = &*inner.hid;
+        match ev {
+            HidEvent::Key { key, down } => h.key(key, down),
+            HidEvent::MouseButton { button, down } => h.mouse_button(button, down),
+            HidEvent::MouseAbs { x, y } => h.mouse_abs(x, y),
+            HidEvent::MouseRel { dx, dy } => h.mouse_rel(dx, dy),
+            HidEvent::Wheel { dy } => h.wheel(dy),
+            HidEvent::Clear => h.clear(),
+        }
+    }
+
+    /// Whether the pointer is absolute now (the page's choice, `[hid] pointer`, and what the
+    /// backend takes).
+    pub fn pointer_absolute(&self) -> bool {
+        let st = self.0.hid.state().borrow().clone();
+        self.pointer()
+            .absolute(st.mouse_absolute, st.mouse_switchable)
+    }
+
+    /// The video state the control sockets see.
+    pub fn video(&self) -> VideoState {
+        self.0.video.borrow().clone()
+    }
+
+    /// The HID backend's state now.
+    pub fn hid_state(&self) -> crate::hid::HidState {
+        self.0.hid.state().borrow().clone()
+    }
+
+    /// The USB helper's status, when functions come from one.
+    pub fn helper_status(&self) -> Option<crate::link::proto::HelperStatus> {
+        self.0.helper.borrow().clone()
+    }
 }
 
 /// Marks the reset gate free again when the request ends (also when the client goes away).

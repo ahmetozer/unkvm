@@ -47,6 +47,44 @@ pub struct RawFrame {
     pub data: Bytes,
 }
 
+/// The frame as tightly packed I420: as it is, or converted from packed 4:2:2 (chroma from
+/// the even rows).
+pub fn to_i420(f: &RawFrame) -> std::borrow::Cow<'_, [u8]> {
+    if f.format == PixelFormat::I420 {
+        return std::borrow::Cow::Borrowed(&f.data);
+    }
+    let mut out = Vec::new();
+    packed_to_i420(f, &mut out);
+    std::borrow::Cow::Owned(out)
+}
+
+/// Convert packed 4:2:2 to I420 (chroma from the even rows) into `out`.
+pub fn packed_to_i420(f: &RawFrame, out: &mut Vec<u8>) {
+    let (w, h) = (f.width as usize, f.height as usize);
+    out.clear();
+    out.resize(w * h * 3 / 2, 0);
+    if f.data.len() < w * h * 2 {
+        return;
+    }
+    let (y, rest) = out.split_at_mut(w * h);
+    let (u, v) = rest.split_at_mut(w * h / 4);
+    let (yo, uo, vo) = match f.format {
+        PixelFormat::Uyvy => (1, 0, 2),
+        _ => (0, 1, 3),
+    };
+    for row in 0..h {
+        let src = &f.data[row * w * 2..(row + 1) * w * 2];
+        for (x, px) in src.as_chunks::<4>().0.iter().enumerate() {
+            y[row * w + x * 2] = px[yo];
+            y[row * w + x * 2 + 1] = px[yo + 2];
+            if row % 2 == 0 {
+                u[(row / 2) * (w / 2) + x] = px[uo];
+                v[(row / 2) * (w / 2) + x] = px[vo];
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     H264,

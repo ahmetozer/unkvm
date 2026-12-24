@@ -25,6 +25,7 @@
 use super::capture::CaptureControl;
 use super::jpeg_tap::{Availability, JpegFrame, JpegTap};
 use super::types::*;
+use bytes::Bytes;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -169,6 +170,9 @@ struct Control {
     drop_same: AtomicBool,
     stats: Mutex<StatsInner>,
     latest_key: Mutex<Option<EncodedFrame>>,
+    /// Set by [`Pipeline::grab`]: the encode loop copies the next frame into `grabbed`.
+    grab_req: AtomicBool,
+    grabbed: Mutex<Option<RawFrame>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -346,6 +350,8 @@ impl Pipeline {
             drop_same: AtomicBool::new(cfg.drop_same_frames),
             stats: Mutex::default(),
             latest_key: Mutex::new(None),
+            grab_req: AtomicBool::new(false),
+            grabbed: Mutex::new(None),
         });
         Self {
             inner: Arc::new(Inner {
@@ -425,6 +431,77 @@ impl Pipeline {
             rx,
             tap,
             inner: self.inner.clone(),
+        })
+    }
+
+    /// One picture of the screen as a JPEG (a screenshot): the source's own JPEG when it has
+    /// them (a USB dongle in MJPEG mode, the test pattern), else the next raw frame, encoded.
+    /// Starts capture for the time it takes, as a viewer would. Fails when no frame arrives
+    /// within `within`.
+    pub async fn grab(&self, within: Duration) -> anyhow::Result<JpegFrame> {
+        let end = tokio::time::Instant::now() + within;
+        let tap_may = self
+            .inner
+            .tap
+            .as_ref()
+            .is_some_and(|t| !matches!(t.availability(), Availability::No(_)));
+        if tap_may {
+            let mut sub = self.subscribe_jpeg()?;
+            // Half the time for the source's JPEG; the rest for a raw frame.
+            let half = tokio::time::Instant::now() + within / 2;
+            loop {
+                if let Some(f) = sub.rx().borrow_and_update().clone() {
+                    return Ok(JpegFrame {
+                        seq: f.seq,
+                        captured_us: f.captured_us,
+                        width: f.width,
+                        height: f.height,
+                        data: f.data.clone(),
+                    });
+                }
+                if matches!(sub.tap().availability(), Availability::No(_)) {
+                    break;
+                }
+                match tokio::time::timeout_at(half, sub.rx().changed()).await {
+                    Ok(Ok(())) => {}
+                    _ => break,
+                }
+            }
+        }
+        let c = self.inner.c.clone();
+        *lock(&c.grabbed) = None;
+        c.grab_req.store(true, Ordering::SeqCst);
+        let sub = self.subscribe()?;
+        let frame = loop {
+            if let Some(f) = lock(&c.grabbed).take() {
+                break f;
+            }
+            if tokio::time::Instant::now() >= end {
+                c.grab_req.store(false, Ordering::SeqCst);
+                drop(sub);
+                let st = self.handle().stats();
+                anyhow::bail!(
+                    "no picture from the video source within {:.0} s{}",
+                    within.as_secs_f64(),
+                    st.last_error.map(|e| format!(" ({e})")).unwrap_or_default()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        drop(sub);
+        let (w, h, at) = (frame.width, frame.height, frame.captured_us);
+        let data = tokio::task::spawn_blocking(move || {
+            let i420 = super::types::to_i420(&frame);
+            super::jpeg_enc::JpegEncoder::new(85).encode_i420(&i420, frame.width, frame.height)
+        })
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("cannot encode a {w}x{h} frame as JPEG"))?;
+        Ok(JpegFrame {
+            seq: 0,
+            captured_us: at,
+            width: w,
+            height: h,
+            data: Bytes::from(data),
         })
     }
 
@@ -594,6 +671,13 @@ fn encode_loop(
                     .0;
             }
         };
+        if c.grab_req.swap(false, Ordering::SeqCst) {
+            // A copy: the source may reuse the frame's buffer.
+            *lock(&c.grabbed) = Some(RawFrame {
+                data: Bytes::copy_from_slice(&frame.data),
+                ..frame.clone()
+            });
+        }
         if let Some(t) = retry_at {
             if Instant::now() < t {
                 continue; // waiting to retry the encoder: discard
@@ -940,6 +1024,65 @@ mod tests {
             }),
             PipelineConfig::default(),
         )
+    }
+
+    /// The test pattern without its JPEG frames (as an HDMI-CSI bridge: raw frames only).
+    struct RawOnly(TestPatternSource);
+
+    impl VideoSource for RawOnly {
+        fn next_frame(&mut self) -> anyhow::Result<SourceEvent> {
+            self.0.next_frame()
+        }
+    }
+
+    fn is_jpeg(d: &[u8], w: u32, h: u32) {
+        assert_eq!(&d[..2], &[0xff, 0xd8]);
+        assert!(crate::video::jpeg::is_complete(d));
+        assert_eq!(crate::video::jpeg::dimensions(d), Some((w, h)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn grab_takes_the_sources_jpeg_and_stops_capture_after() {
+        let p = slow_pipeline(1, 30);
+        let f = p.grab(Duration::from_secs(5)).await.unwrap();
+        assert_eq!((f.width, f.height), (64, 64));
+        is_jpeg(&f.data, 64, 64);
+        let end = Instant::now() + Duration::from_secs(3);
+        while p.handle().stats().running && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let st = p.handle().stats();
+        assert_eq!((st.h264_viewers, st.mjpeg_viewers), (0, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn grab_encodes_a_raw_frame_when_the_source_has_no_jpeg() {
+        let p = Pipeline::new(
+            Box::new(RawOnly(TestPatternSource::new(96, 64, 30).unwrap())),
+            Box::new(SlowEncoder {
+                delay: Duration::from_millis(1),
+                n: 0,
+                key: false,
+            }),
+            PipelineConfig::default(),
+        );
+        assert!(p.handle().jpeg_tap().is_none());
+        let f = p.grab(Duration::from_secs(5)).await.unwrap();
+        assert_eq!((f.width, f.height), (96, 64));
+        is_jpeg(&f.data, 96, 64);
+    }
+
+    #[test]
+    fn packed_frames_convert_to_i420() {
+        // Two pixels of UYVY: U Y0 V Y1, on two rows.
+        let f = RawFrame {
+            format: PixelFormat::Uyvy,
+            width: 2,
+            height: 2,
+            captured_us: 0,
+            data: Bytes::from_static(&[10, 20, 30, 40, 11, 21, 31, 41]),
+        };
+        assert_eq!(&*to_i420(&f), &[20, 40, 21, 41, 10, 30]);
     }
 
     #[test]
