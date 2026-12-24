@@ -1216,7 +1216,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-4. Rust crates (221)
+4. Rust crates (220)
 ====================
 Crates compiled into the release binaries (default features, all release targets).
 Where a crate offers a choice ("A OR B"), unkvm uses the first licence named after
@@ -1544,11 +1544,6 @@ equivalent 1.0.3
 errno 0.3.15
   licence: MIT OR Apache-2.0 (used: MIT)
   Copyright (c) 2014 Chris Wong
-  licence text: [L1]
-
-fastrand 2.5.0
-  licence: Apache-2.0 OR MIT (used: MIT)
-  authors: Stjepan Glavina <stjepang@gmail.com>
   licence text: [L1]
 
 ff 0.14.0
@@ -2010,7 +2005,7 @@ scopeguard 1.2.0
   Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
   licence text: [L1]
 
-sctp-proto 0.10.9
+sctp-proto 0.11.0
   licence: MIT OR Apache-2.0 (used: MIT)
   Copyright (c) 2021-2026 WebRTC.rs
   Copyright (c) 2026 Martin Algesten
@@ -2385,7 +2380,7 @@ Rust standard library 1.100.1 (std, core, alloc, compiler_builtins and the crate
 
 [L1] MIT
 --------
-Used by: aead, aes, anstream, anstyle, anstyle-parse, anstyle-query, anyhow, argon2, arrayvec, asn1-rs, asn1-rs-derive, asn1-rs-impl, atomic-waker, axum, axum-core, base16ct, base64, base64ct, bitflags, blake2, block-buffer, bytes, ccm, cfg-if, chacha20, cipher, clap, clap_builder, clap_derive, clap_lex, cmov, colorchoice, combine, const-oid, cpubits, cpufeatures, crc, crc-catalog, crypto-bigint, crypto-common, ctr, ctutils, data-encoding, der, der-parser, der_derive, deranged, digest, dimpl, displaydoc, ecdsa, elliptic-curve, equivalent, errno, fastrand, ff, form_urlencoded, futures-core, futures-sink, futures-task, futures-util, generic-array, getrandom, gpiocdev, gpiocdev-uapi, group, hashbrown, heck, hmac, http, http-body, http-body-util, httparse, httpdate, hybrid-array, hyper, hyper-util, if-addrs, indexmap, inout, ioctl-sys, is, is_terminal_polyfill, itoa, lazy_static, libc, log, matchers, matchit, memchr, mime, mime_guess, minimal-lexical, mio, nix, nom, nu-ansi-term, num-bigint, num-conv, num-integer, num-traits, oid-registry, once_cell, p256, password-hash, pem, pem-rfc7468, percent-encoding, phc, pin-project-lite, pkcs8, powerfmt, ppv-lite86, primefield, primeorder, proc-macro2, quote, rand, rand_chacha, rand_core, rcgen, regex-automata, regex-syntax, rfc6979, rust-embed, rust-embed-impl, rust-embed-utils, rustc-hash, rusticata-macros, rustls, rustls-pki-types, same-file, scopeguard, sctp-proto, sec1, serde, serde_core, serde_derive, serde_json, serde_path_to_error, serde_spanned, serde_urlencoded, sha1, sha2, sharded-slab, signal-hook-registry, signature, slab, smallvec, socket2, spidev, spki, str0m, str0m-aws-lc-rs, str0m-proto, strsim, syn, synstructure, thiserror, thiserror-impl, thread_local, time, time-core, time-macros, tokio, tokio-macros, tokio-rustls, tokio-tungstenite, toml, toml_datetime, toml_edit, toml_parser, toml_writer, tower, tower-layer, tower-service, tracing, tracing-attributes, tracing-core, tracing-log, tracing-subscriber, tungstenite, turbojpeg-sys, typenum, unicase, unicode-ident, utf8parse, walkdir, winnow, wnaf, x509-cert, x509-parser, yasna, zerocopy, zeroize, zmij
+Used by: aead, aes, anstream, anstyle, anstyle-parse, anstyle-query, anyhow, argon2, arrayvec, asn1-rs, asn1-rs-derive, asn1-rs-impl, atomic-waker, axum, axum-core, base16ct, base64, base64ct, bitflags, blake2, block-buffer, bytes, ccm, cfg-if, chacha20, cipher, clap, clap_builder, clap_derive, clap_lex, cmov, colorchoice, combine, const-oid, cpubits, cpufeatures, crc, crc-catalog, crypto-bigint, crypto-common, ctr, ctutils, data-encoding, der, der-parser, der_derive, deranged, digest, dimpl, displaydoc, ecdsa, elliptic-curve, equivalent, errno, ff, form_urlencoded, futures-core, futures-sink, futures-task, futures-util, generic-array, getrandom, gpiocdev, gpiocdev-uapi, group, hashbrown, heck, hmac, http, http-body, http-body-util, httparse, httpdate, hybrid-array, hyper, hyper-util, if-addrs, indexmap, inout, ioctl-sys, is, is_terminal_polyfill, itoa, lazy_static, libc, log, matchers, matchit, memchr, mime, mime_guess, minimal-lexical, mio, nix, nom, nu-ansi-term, num-bigint, num-conv, num-integer, num-traits, oid-registry, once_cell, p256, password-hash, pem, pem-rfc7468, percent-encoding, phc, pin-project-lite, pkcs8, powerfmt, ppv-lite86, primefield, primeorder, proc-macro2, quote, rand, rand_chacha, rand_core, rcgen, regex-automata, regex-syntax, rfc6979, rust-embed, rust-embed-impl, rust-embed-utils, rustc-hash, rusticata-macros, rustls, rustls-pki-types, same-file, scopeguard, sctp-proto, sec1, serde, serde_core, serde_derive, serde_json, serde_path_to_error, serde_spanned, serde_urlencoded, sha1, sha2, sharded-slab, signal-hook-registry, signature, slab, smallvec, socket2, spidev, spki, str0m, str0m-aws-lc-rs, str0m-proto, strsim, syn, synstructure, thiserror, thiserror-impl, thread_local, time, time-core, time-macros, tokio, tokio-macros, tokio-rustls, tokio-tungstenite, toml, toml_datetime, toml_edit, toml_parser, toml_writer, tower, tower-layer, tower-service, tracing, tracing-attributes, tracing-core, tracing-log, tracing-subscriber, tungstenite, turbojpeg-sys, typenum, unicase, unicode-ident, utf8parse, walkdir, winnow, wnaf, x509-cert, x509-parser, yasna, zerocopy, zeroize, zmij
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

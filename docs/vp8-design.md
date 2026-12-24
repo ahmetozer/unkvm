@@ -204,11 +204,11 @@ The MediaTek phone (Cortex-A55/A75) and the Pi Zero 2 W (Cortex-A53) were not me
 - PLI/FIR, NACK/RTX, transport-cc, the keyframe gate, the rate controller and the playout
   delay are codec-neutral and unchanged. The H.264 level check / `level_idc` only look at
   H.264 frames.
-- RFC 7741 PictureID: str0m 0.26 packetises VP8 without one and has no switch for it, so
-  `vendor/str0m` is str0m 0.26.0 with a two-line patch (`Vp8Packetizer::with_picture_id()`,
-  see `vendor/str0m/UNKVM-PATCH.md`), used through `[patch.crates-io]`. The PictureID is
-  7-bit for the first 128 frames, then 15-bit, counting frames. Drop the copy when upstream
-  str0m sends a PictureID.
+- RFC 7741 PictureID: str0m 0.26.0 packetises VP8 without one. Upstream str0m sends one by
+  default since algesten/str0m#1251 (merge 9b0ea4b), which no release contains yet, so
+  unkvm depends on str0m by git at that commit; back to a crates.io version once one
+  contains it. The PictureID starts at a random 15-bit value and counts frames (7-bit while
+  below 128, else 15-bit).
 
 ### Web client
 
@@ -259,11 +259,11 @@ No C++ runtime symbols are left in either binary.
 - Build dependencies: make, perl, curl/network (or a pre-fetched tarball), nasm/yasm on
   x86_64; the zig `-march` rewrite would break silently with a zig change (check
   `HAVE_NEON 1` in `vpx_config.h` after a toolchain update).
-- vendored str0m must be refreshed by hand on str0m updates.
+- str0m is a git dependency pinned to a commit until a release has the PictureID change.
 
 ## 5. Open questions for the owner
 
 1. libvpx source: downloaded pinned tarball (now) or committed to the repo?
-2. Upstream the str0m PictureID change (then drop `vendor/str0m`)?
+2. Upstream the str0m PictureID change: done (algesten/str0m#1251, merged).
 3. Should a MediaTek SoC's hardware VP8 encoder (if `mtk-vcodec-enc` offers it) be used, or
    hardware H.264 always first (now)?

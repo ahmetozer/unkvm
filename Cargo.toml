@@ -29,7 +29,9 @@ serialport = { version = "4.10.1", default-features = false }
 spidev = "0.7.1"
 # WebRTC. aws-lc-rs backend: every str0m 0.26 backend builds aws-lc anyway
 # (rust-crypto too, through dimpl/rcgen); this one adds no second stack.
-str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+# Upstream main at the merge of algesten/str0m#1251 (VP8 PictureID, RFC 7741), which no
+# release contains yet; back to a crates.io version once one does.
+str0m = { git = "https://github.com/algesten/str0m", rev = "9b0ea4b3b137942170623bd3b1b22f3fcc4daab9", default-features = false, features = ["aws-lc-rs"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 toml = "1"
 # MJPEG decoding: libjpeg-turbo 3.1 (vendored C source, built with cmake; NEON on armv7 and
@@ -99,8 +101,3 @@ incremental = true
 
 [profile.devrel.package.turbojpeg-sys]
 opt-level = 3
-
-# str0m 0.26 with one change: the VP8 RTP packetiser writes a PictureID (RFC 7741). See
-# vendor/str0m/UNKVM-PATCH.md.
-[patch.crates-io]
-str0m = { path = "vendor/str0m" }
