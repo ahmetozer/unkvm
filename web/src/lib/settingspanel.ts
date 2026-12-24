@@ -12,6 +12,7 @@ export const SECTIONS = [
   { id: 'processing', title: 'Video processing' },
   { id: 'input', title: 'Input' },
   { id: 'media', title: 'Virtual media' },
+  { id: 'ai', title: 'AI access' },
   { id: 'helper', title: 'USB helper' },
   { id: 'remote', title: 'Remote access' },
   { id: 'about', title: 'About and status' },

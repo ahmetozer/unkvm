@@ -38,7 +38,9 @@
   import { grab } from '../lib/barsample';
   import { parseCapture, type CaptureInfo } from '../lib/capturemode';
   import { getSettings } from '../lib/bandwidth';
-  import type { LinkKind } from '../lib/link';
+  import { request, type LinkKind } from '../lib/link';
+  import McpNotice from './McpNotice.svelte';
+  import { fetchMcp, type McpState } from '../lib/mcp';
 
   let {
     signOut,
@@ -143,6 +145,22 @@
   }
   // While the panel is open nothing typed, clicked or touched goes to the remote machine.
   $effect(() => input?.setPaused(settingsOpen));
+  // AI access (MCP): asked every 3 s while it is on, so a pairing request shows at once.
+  let mcp = $state<McpState | null>(null);
+  async function refreshMcp() {
+    try {
+      mcp = await fetchMcp(request);
+    } catch {
+      /* keep the last state */
+    }
+  }
+  onMount(() => {
+    void refreshMcp();
+    const t = setInterval(() => {
+      if (mcp?.enabled !== false && !document.hidden) void refreshMcp();
+    }, 3000);
+    return () => clearInterval(t);
+  });
   let pasteText = $state<string | null>(null);
   let pasteNote = $state('');
 
@@ -275,6 +293,7 @@
   {#if mode.notice}
     <button class="offline note notice" onclick={() => session?.dismissNotice()}>{mode.notice} <span aria-hidden="true">✕</span></button>
   {/if}
+  <McpNotice st={mcp} onOpen={() => openSettings('ai')} onChange={() => void refreshMcp()} />
   <Toolbar {status} {tone} {linkKind} onSettings={() => openSettings()}>
     {#snippet extra()}
       {#if sound}<SoundButton view={sound.view} onToggle={() => session?.toggleSound()} onExplain={() => openSettings('sound')} />{/if}
@@ -316,6 +335,8 @@
       setCameraPrefs={(p) => session?.setCameraPrefs(p)}
       refreshCamera={() => session?.refreshCamera()}
       setVolume={(v) => session?.setVolume(v)}
+      {mcp}
+      refreshMcp={() => void refreshMcp()}
     />
   {/if}
   {#if pasteText !== null}<PasteDialog initial={pasteText} onSend={sendPaste} onClose={() => (pasteText = null)} />{/if}

@@ -45,6 +45,8 @@
   import RemoteSection from './RemoteSection.svelte';
   import MediaSection from './MediaSection.svelte';
   import { loadMedia, mediaSectionShown, type MediaStatus } from '../lib/media';
+  import McpSection from './McpSection.svelte';
+  import type { McpState } from '../lib/mcp';
   import { remoteInfo, forget, readInfo } from '../lib/remote/keeper';
   import { revokeAll } from '../lib/remote/resume';
   import { remoteKv, request, tunnelled, type LinkKind } from '../lib/link';
@@ -82,6 +84,8 @@
     refreshCamera = () => {},
     setVolume = () => {},
     initialMedia = null,
+    mcp = null,
+    refreshMcp = () => {},
   }: {
     onClose: () => void;
     /** Scroll to this section when the panel opens. */
@@ -125,6 +129,9 @@
     setVolume?: (v: number) => void;
     /** Virtual media's status to start from (tests); fetched when the panel opens. */
     initialMedia?: MediaStatus | null;
+    /** AI access (MCP), polled by the main screen; null until known. */
+    mcp?: McpState | null;
+    refreshMcp?: () => void;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -302,6 +309,12 @@
       <section id="sec-media" aria-labelledby="h-media">
         <h3 id="h-media">{sectionTitle('media')}</h3>
         <MediaSection initial={media} remote={linkKind === 'remote' || tunnelled()} />
+      </section>
+    {/if}
+    {#if mcp}
+      <section id="sec-ai" aria-labelledby="h-ai">
+        <h3 id="h-ai">{sectionTitle('ai')}</h3>
+        <McpSection st={mcp} remote={linkKind === 'remote' || tunnelled()} onChange={refreshMcp} />
       </section>
     {/if}
     {#if control.helper}
