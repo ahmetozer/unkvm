@@ -21,6 +21,9 @@ the target as a USB keyboard, mouse, sound card and webcam.
 - **Virtual media**: boot the target from an ISO or disk image on the device, shown as a USB CD-ROM
   or flash drive; upload, insert, eject and delete images in the web UI
   ([docs/virtual-media.md](docs/virtual-media.md)).
+- **AI access over MCP**: Claude Code and other MCP clients take screenshots, type, click and use
+  virtual media through tools, with a token or a one-time code approved in the web UI (off by
+  default; [docs/mcp.md](docs/mcp.md)).
 - **Remote dial-in** without a VPN, relay or signalling server, with optional UPnP/NAT-PMP/STUN
   help (off by default; [docs/remote.md](docs/remote.md), [docs/nat.md](docs/nat.md)).
 - **HTTPS** with a generated certificate or your own, and an optional local CA so the web UI can be
@@ -114,6 +117,7 @@ Pushing a `v*` tag makes CI build the three targets and prepare a draft GitHub r
 - [docs/virtual-media.md](docs/virtual-media.md): virtual media (USB CD-ROM / flash drive)
 - [docs/link.md](docs/link.md): primary and helper
 - [docs/remote.md](docs/remote.md): remote dial-in
+- [docs/mcp.md](docs/mcp.md): AI access (MCP server)
 - [docs/nat.md](docs/nat.md): NAT traversal
 - [docs/tls.md](docs/tls.md): HTTPS and the local CA
 - [docs/audio.md](docs/audio.md), [docs/microphone.md](docs/microphone.md), [docs/camera.md](docs/camera.md)

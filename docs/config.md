@@ -1,4 +1,4 @@
-# Config reference: `[hid]`, `[functions]`, `[microphone]`, `[camera]`, `[media]`, `[link]`, `[net]`
+# Config reference: `[hid]`, `[functions]`, `[microphone]`, `[camera]`, `[media]`, `[mcp]`, `[link]`, `[net]`
 
 The config file is TOML (`/etc/unkvm/config.toml`; `unkvm config --print-default` prints
 every section with its defaults). This page covers the keyboard and mouse sections, the microphone and the link to a helper instance. Unknown
@@ -113,6 +113,22 @@ the helper's config (its gadget holds the drive; the primary's page drives it ov
 |---|---|---|
 | `isodir` | `""` | directory of the images (`.iso`, `.img`), absolute; made at start when missing. Empty: no virtual media, and the gadget has no mass storage function |
 | `max_size_mb` | `0` | largest image an upload may make, MiB; 0: only the free space limits it |
+
+## `[mcp]`
+
+The MCP server for AI clients such as Claude Code (`/mcp`). Off by default; changing it needs a
+restart. Keys, `[[mcp.token]]` entries and the set-up: [mcp.md](mcp.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | serve `/mcp` on `server.listen` (HTTPS unless `tls.enabled = false`) |
+| `http_listen` | `""` | also serve `/mcp` (only that) over plain HTTP on this address, e.g. `"0.0.0.0:8081"` |
+| `pairing` | `true` | a client without a token may ask for a one-time code approved in the web UI |
+| `pairing_code_secs` | `300` | validity of a pairing code, seconds |
+| `log_size` | `50` | tool calls kept in memory for the web UI |
+
+`[[mcp.token]]` (`unkvm mcp-token add` writes one): `name`, `scopes` (`view`, `control`,
+`media`) and `hash` (argon2id of the token) or `file` (a file holding the token).
 
 ## `[microphone]`
 

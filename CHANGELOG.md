@@ -25,6 +25,10 @@ First public version.
   or flash drive by the gadget; upload (resumable), insert, eject and delete in the web UI. With
   a USB helper the drive and images are the helper's and the primary's page drives them over the
   link (uploads streamed with flow control, input first).
+- MCP server for AI clients (`/mcp`, Streamable HTTP, off by default): screenshot, status,
+  typing, key combinations, mouse and virtual media tools; access by a persistent token
+  (`unkvm mcp-token add`) or a one-time pairing code approved in the web UI, also through remote
+  access; connected clients, a disconnect and the recent tool calls in the web UI.
 - Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.
 - Web UI embedded in the binary: first-run password setup, login, settings panel, installable app.
 - HTTPS with a generated certificate or a local CA (`unkvm tls`).
