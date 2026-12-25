@@ -226,7 +226,8 @@ fn picture_unchanged_ms(
 
 /// Publish the pipeline's signal and frame size to control sockets when they
 /// change. Polled: the pipeline has no change notification. While no viewer
-/// is connected the pipeline is stopped and the last state stays.
+/// is connected the pipeline is stopped: the signal is `idle` (nothing is
+/// known about the device then), the last size stays.
 async fn feed_video_state(
     video: crate::video::PipelineHandle,
     ctrl: crate::control::Control,
@@ -251,9 +252,11 @@ async fn feed_video_state(
         // Keep-awake's `on_stream`: someone watches (WebRTC and remote viewers take H.264,
         // MJPEG viewers the JPEG tap).
         ctrl.set_streaming(stats.h264_viewers + stats.mjpeg_viewers > 0);
+        // The source's last signal is from when capture last ran: stale once
+        // it stopped (a device unplugged since would still read "ok").
         let Some(signal) = stats
-            .signal
-            .or(stats.running.then_some(crate::video::Signal::Ok))
+            .running
+            .then(|| stats.signal.unwrap_or(crate::video::Signal::Ok))
         else {
             // Capture stopped or not started: report idle, once.
             let idle = VideoState {
