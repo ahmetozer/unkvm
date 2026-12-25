@@ -196,7 +196,7 @@ client, the code is read off the terminal.
 
 ### In the web UI
 
-While an AI client has access, the main screen shows "AI connected (name)"; Settings > AI access
+While an AI client has access, the toolbar has an orange AI button that opens Settings > AI access, which
 lists the clients with what they may do, a Disconnect for each, and the recent tool calls (the
 tool and a short summary; typed text is never kept). Disconnecting a paired client ends its
 session. Disconnecting a token's session also holds that token off until unkvm restarts (or
