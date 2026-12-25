@@ -119,14 +119,27 @@ impl Rig {
         serde_json::from_slice(&b).unwrap()
     }
 
+    fn file(&self) -> String {
+        std::fs::read_to_string(self.config()).unwrap()
+    }
+
+    /// The web page's Save button.
+    async fn save(&self) -> (StatusCode, Value) {
+        self.send("POST", "/api/settings/save", Value::Null).await
+    }
+
     async fn call(&self, method: &str, body: Value) -> (StatusCode, Value) {
+        self.send(method, "/api/video/settings", body).await
+    }
+
+    async fn send(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
         let r = self
             .app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(method)
-                    .uri("/api/video/settings")
+                    .uri(uri)
                     .header("host", "kvm.test")
                     .header("origin", "http://kvm.test")
                     .header("cookie", &self.cookie)
@@ -338,9 +351,15 @@ async fn a_running_capture_changes_and_the_mode_is_saved() {
     );
     assert_eq!(v["capture"]["active"], true);
     assert_eq!(v["capture_pending"], false);
-    assert_eq!(v["saved"], true);
-    let c: crate::config::Config =
-        toml::from_str(&std::fs::read_to_string(r.config()).unwrap()).unwrap();
+    assert_eq!(
+        r.file(),
+        "# mine\n[video]\nwidth = 1280\n",
+        "kept in memory until Save"
+    );
+    let (st, v) = r.save().await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["unsaved"], json!([]));
+    let c: crate::config::Config = toml::from_str(&r.file()).unwrap();
     assert_eq!((c.video.width, c.video.height, c.video.fps), (640, 480, 15));
     // Other settings in the same request go with it.
     let mut body = cap(640, 480, 30);
@@ -392,9 +411,10 @@ async fn read_only_disk_applies_in_memory_with_no_write_attempt() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (st, v) = r.call("PUT", cap(640, 480, 15)).await;
     assert_eq!(st, 200, "{v}");
-    assert_eq!(v["saved"], false);
-    assert_eq!(v["read_only"], true);
     assert_eq!(v["capture"]["current"]["width"], 640);
+    assert!(!r.asked_ro.load(std::sync::atomic::Ordering::SeqCst));
+    let (st, v) = r.save().await;
+    assert_eq!(st, 409, "{v}");
     assert!(r.asked_ro.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(
         std::fs::read_to_string(r.config()).unwrap(),
@@ -418,7 +438,10 @@ async fn with_no_viewer_the_mode_is_remembered_for_the_next_start() {
         json!({"width":640,"height":480,"fps":15})
     );
     assert_eq!(v["capture"]["current"], Value::Null);
-    assert_eq!(v["saved"], true);
+    let (st, v) = r.save().await;
+    assert_eq!(st, 200, "{v}");
+    let c: crate::config::Config = toml::from_str(&r.file()).unwrap();
+    assert_eq!((c.video.width, c.video.height, c.video.fps), (640, 480, 15));
 }
 
 #[tokio::test]
@@ -446,7 +469,9 @@ async fn jpeg_decoder_is_validated_applied_live_and_saved() {
     let (st, v) = r.call("PUT", json!({ "jpeg_decoder": "hardware" })).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["jpeg_decoder"], "hardware");
-    assert_eq!(v["saved"], true);
+    assert!(!r.file().contains("jpeg_decoder"));
+    let (st, s) = r.save().await;
+    assert_eq!(st, 200, "{s}");
     // The running pipeline's switch moved (the capture applies it at its next frame).
     assert_eq!(r.switch.choice(), DecoderChoice::Hardware);
     assert_eq!(r.switch.get().1, 1);
@@ -499,10 +524,10 @@ async fn encoder_is_validated_applied_live_and_saved() {
 
     let (st, v) = r.call("PUT", json!({ "encoder": "software" })).await;
     assert_eq!(st, 200, "{v}");
-    assert_eq!(
-        (v["encoder"].as_str(), v["saved"].as_bool()),
-        (Some("software"), Some(true))
-    );
+    assert_eq!(v["encoder"], "software");
+    assert!(!r.file().contains("encoder"));
+    let (st, s) = r.save().await;
+    assert_eq!(st, 200, "{s}");
     // The pipeline's encoder follows the switch before its next frame.
     assert_eq!(r.enc_switch.get(), (EncoderKind::Software, 1));
     let saved = std::fs::read_to_string(r.config()).unwrap();
@@ -511,6 +536,8 @@ async fn encoder_is_validated_applied_live_and_saved() {
     // Saved in the config's own words: what any version reads at the next start.
     let (st, _) = r.call("PUT", json!({ "encoder": "auto" })).await;
     assert_eq!(st, 200);
+    let (st, s) = r.save().await;
+    assert_eq!(st, 200, "{s}");
     assert!(std::fs::read_to_string(r.config())
         .unwrap()
         .contains("encoder = \"auto\""));
@@ -536,7 +563,9 @@ async fn hardware_encoder_choice_is_saved_as_m2m() {
     assert_eq!(v["encoder"], "hardware");
     assert_eq!(v["encoder_unavailable"], json!({}));
     assert_eq!(sw.choice(), EncoderKind::M2m);
-    let saved = std::fs::read_to_string(r.config()).unwrap();
+    let (st, v) = r.save().await;
+    assert_eq!(st, 200, "{v}");
+    let saved = r.file();
     assert!(saved.contains("encoder = \"m2m\""), "{saved}");
 }
 
@@ -546,11 +575,9 @@ async fn jpeg_decoder_on_a_read_only_disk_applies_in_memory_with_no_write() {
     let r = rig(true, true).await;
     let (st, v) = r.call("PUT", json!({ "jpeg_decoder": "software" })).await;
     assert_eq!(st, 200, "{v}");
-    assert_eq!(
-        (v["saved"].clone(), v["read_only"].clone()),
-        (json!(false), json!(true))
-    );
     assert_eq!(v["jpeg_decoder"], "software");
+    let (st, e) = r.save().await;
+    assert_eq!(st, 409, "{e}");
     assert_eq!(r.switch.choice(), DecoderChoice::Software);
     assert_eq!(
         std::fs::read_to_string(r.config()).unwrap(),

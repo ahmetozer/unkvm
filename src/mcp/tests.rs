@@ -505,7 +505,10 @@ async fn pairing_approve_is_single_use_and_opens_the_tools() {
             "mouse_move",
             "mouse_click",
             "mouse_scroll",
-            "mouse_drag"
+            "mouse_drag",
+            "wake_target",
+            "settings_get",
+            "settings_set"
         ]
     );
     // The code is used up.

@@ -1672,13 +1672,23 @@ async fn the_switch_is_saved_in_the_config_file_unless_it_is_read_only() {
     )
     .await;
     let c = login(&s).await;
-    // Writable: saved, the rest of the file kept.
+    let load = || crate::config::Config::load(Some(&path)).unwrap();
+    // A change stays in memory until it is saved.
     let (st, v, _) = call(
         &s.app,
         put("/api/remote/settings", Some(&c), r#"{"enabled":false}"#),
     )
     .await;
     assert_eq!(st, 200);
+    assert_eq!(v["persisted"], false);
+    assert_eq!(v["config_enabled"], true);
+    assert_eq!(v["source"], "runtime");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(super::settings::unsaved(&s.remote, &load()).len(), 1);
+    // Writable: saved, the rest of the file kept.
+    let saved = super::settings::save(&s.remote, &load()).await;
+    assert_eq!(saved, crate::state::Saved::Config);
+    let (_, v, _) = call(&s.app, get("/api/remote/settings", Some(&c))).await;
     assert_eq!(v["persisted"], true);
     assert_eq!(v["config_enabled"], false);
     assert_eq!(v["source"], "config");
@@ -1702,9 +1712,10 @@ async fn the_switch_is_saved_in_the_config_file_unless_it_is_read_only() {
     assert_eq!(st, 200);
     assert_eq!(v["enabled"], true);
     assert_eq!(v["persisted"], false);
-    assert_eq!(v["persist_reason"], "read_only");
     assert_eq!(v["source"], "runtime");
     assert_eq!(v["config_enabled"], false);
+    let saved = super::settings::save(&s.remote, &load()).await;
+    assert_eq!(saved, crate::state::Saved::ReadOnly);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     let (_, v, _) = call(&s.app, get("/api/remote/settings", Some(&c))).await;
     assert_eq!(

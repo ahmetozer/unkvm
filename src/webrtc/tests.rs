@@ -1230,6 +1230,12 @@ async fn settings_change_measured_kbps_and_persist() {
     assert_eq!(s["video"]["codec"], json!("vp8"), "{s}");
     assert!(s["video"]["level_idc"].is_null(), "{s}");
 
+    // In memory until Save.
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("bitrate_kbps = 2000"), "{text}");
+    let (st, r) = c.json("POST", "/api/settings/save", json!(null)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+
     // Persisted, other keys and comments kept, mode 0600.
     let text = std::fs::read_to_string(&path).unwrap();
     println!("CONFIG FILE after PUT:\n{text}");
@@ -1280,6 +1286,8 @@ async fn settings_change_measured_kbps_and_persist() {
         .json("PUT", "/api/video/settings", json!({ "auto": true }))
         .await;
     assert_eq!((st, &s["auto"]), (StatusCode::OK, &json!(true)));
+    let (st, r) = c.json("POST", "/api/settings/save", json!(null)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("auto_bitrate = true"), "{text}");
     drop(v);
@@ -2154,11 +2162,8 @@ async fn losses_are_counted_as_nacks_and_retransmissions() {
 async fn settings_apply_without_a_write_on_a_read_only_disk() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("config.toml");
-    let bad = {
-        let f = dir.path().join("file");
-        std::fs::write(&f, "x").unwrap();
-        f.join("config.toml")
-    };
+    // A name so long that the temporary file beside it cannot be made: the write fails.
+    let bad = dir.path().join("x".repeat(253));
     let pipeline = test_pipeline(320, 240, 500);
     let video = pipeline.handle();
     let rtc = WebRtc::start_with(
@@ -2189,11 +2194,8 @@ async fn settings_apply_without_a_write_on_a_read_only_disk() {
         .await;
     assert_eq!(st, StatusCode::OK, "{s}");
     assert_eq!(s["bitrate_kbps"], json!(1000));
-    assert_eq!(
-        (&s["saved"], &s["read_only"]),
-        (&json!(false), &json!(true))
-    );
-    assert!(s.get("save_error").is_none(), "{s}");
+    let (st, e) = c.json("POST", "/api/settings/save", json!(null)).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(!cfg.exists(), "nothing may be written on a read-only disk");
     let (_, g) = c.json("GET", "/api/video/settings", json!(null)).await;
     assert_eq!(
@@ -2205,17 +2207,20 @@ async fn settings_apply_without_a_write_on_a_read_only_disk() {
         "no warning when read-only"
     );
 
-    // After a remount read-write the next change is saved.
+    // After a remount read-write Save writes it.
     ro.store(false, Ordering::Relaxed);
     let (_, s) = c
         .json("PUT", "/api/video/settings", json!({ "bitrate_kbps": 700 }))
         .await;
-    assert_eq!(s["saved"], json!(true));
+    assert_eq!(s["bitrate_kbps"], json!(700));
+    assert!(!cfg.exists(), "a change alone writes nothing");
+    let (st, r) = c.json("POST", "/api/settings/save", json!(null)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
     assert!(std::fs::read_to_string(&cfg)
         .unwrap()
         .contains("bitrate_kbps = 700"));
 
-    // An unexpected write failure still applies, and says why.
+    // An unexpected write failure leaves the change in force, and Save says why.
     let state2 = crate::web::AppState {
         config_path: Some(bad),
         read_only: Some(Arc::new(|_| false)),
@@ -2227,10 +2232,13 @@ async fn settings_apply_without_a_write_on_a_read_only_disk() {
         .await;
     assert_eq!(st, StatusCode::OK, "{s}");
     assert_eq!(s["bitrate_kbps"], json!(800));
-    assert_eq!(s["saved"], json!(false));
+    let (st, e) = c2.json("POST", "/api/settings/save", json!(null)).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{e}");
     assert!(
-        s["save_error"].as_str().is_some_and(|r| !r.is_empty()),
-        "{s}"
+        e["error"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("could not be saved: ")),
+        "{e}"
     );
     assert!(state2.save_warned.load(Ordering::Relaxed));
 }
