@@ -8,6 +8,8 @@ target as a real pen digitizer and touchscreen: a USB HID digitizer function on 
 
 Any change to the wire contract below is listed here, newest first.
 
+- Added: `hid.digitizer_mode`, `hid.digitizer_note` and `PUT /api/hid/digitizer` (the mode can be
+  changed at run time, "Changing the mode at run time").
 - Clarified (no wire change): fingers beyond `contacts` are ignored as they come down (a finger
   keeps its contact from down to up), not "lowest ids kept".
 
@@ -35,6 +37,35 @@ The `hid` control message ([web-ui.md](web-ui.md)) carries one more field:
 - The mode is set in the config file only (`[hid.otg] digitizer`, below); adding or removing
   the function re-enumerates USB, so there is no run-time switch and no API to change it.
   The page shows what `digitizer` says.
+
+### Changing the mode at run time
+
+The `hid` message also carries:
+
+```json
+{"type":"hid", ..., "digitizer_mode": "pen", "digitizer_note": null}
+```
+
+- `digitizer_mode`: `"off"`, `"pen"`, `"touch"` or `"pen+touch"`: the device that runs the
+  pointer (this one's USB gadget, or the USB helper's) can switch its digitizer at run time and
+  this is the mode in force. `null` or absent (no USB gadget, an older unkvm or helper): it
+  cannot be set from here; the page hides the setting.
+- `digitizer_note`: `null`, or why it cannot be changed now (the gadget also serves the camera,
+  the helper is not connected...): the page shows the setting disabled with this text.
+
+`PUT /api/hid/digitizer` `{"mode": "pen+touch"}` switches it (login required). The target sees
+the USB device re-plug: keyboard and mouse drop for a few seconds; what is held is released
+first. The answer comes once it is over (at most ~20 s):
+
+- `200 {"ok": true, "mode": "pen", "by": "local" | "helper", "message": "...", "took_ms": 2100}`
+- `{"ok": false, "code": "...", "error": "..."}` with `400 bad_request`, `409 busy` (another
+  switch or a reset runs), `409 unsupported` / `refused` / `helper_unsupported`, `503
+  helper_not_connected`, `502 failed`, `504 timeout`.
+
+The new mode stays in memory like the other run-time settings: `GET /api/settings` lists
+`hid.otg.digitizer` among the unsaved changes, and only Save writes it, into the config file
+of the instance with the gadget (the helper's when it comes from the helper). The MCP tools
+`settings_get` / `settings_set` have it as `digitizer`.
 
 ### Pen: binary message type 8
 
@@ -105,10 +136,10 @@ last frame (once, with tip 0):
 digitizer = "off"        # "off" (default), "pen", "touch" or "pen+touch"
 ```
 
-On the instance with the USB gadget (the USB helper when there is one). Read at start only:
-the function changes the USB device the target sees, so changing it means a restart of unkvm
-and a re-enumeration (the target sees the device unplugged and plugged in again). There is no
-run-time switch and no API to change it; the web UI's Save does not touch it. With
+On the instance with the USB gadget (the USB helper when there is one). The mode at start; it
+can be changed at run time in Settings › Input "Pen & touch" (`PUT /api/hid/digitizer`, the MCP
+tool `settings_set`), which stays in memory until the web UI's Save writes it here (into the
+helper's config file when the gadget is the helper's). With
 `hid.backend = "mock"` the same key makes the mock report the digitizer and record pen and
 touch events (`RUST_LOG=info,unkvm::hid::mock=debug`), for trying the web UI.
 
@@ -179,6 +210,31 @@ may not start the touchscreen. The pen needs no feature report.
 - Keep-awake does not know the pen or fingers are held; it only starts after its idle time
   without any input, which a stroke resets.
 
+## Switching at run time
+
+`OtgHid::set_digitizer` (`src/hid/otg/mod.rs`, `Gadget::set_digitizer` in `gadget.rs`), on a
+thread of its own; the `hid` state is `busy` meanwhile:
+
+1. Release what is held (keys, buttons, pen, fingers) and give the reports 0.3 s to go out.
+2. Stop the digitizer's writer and close its `/dev/hidgN`; drop the reports still queued for
+   the keyboard and pointers (the host enumerates afresh).
+3. Unbind the gadget from the UDC, remove `hid.usb3` (its link in the configuration and the
+   function), make it again for the new mode (nothing for off), bind again. `f_hid` cannot add
+   or remove a function of a bound gadget, so the whole gadget re-plugs; the keyboard's and the
+   pointers' `/dev/hidgN` stay open and valid (they belong to their functions, not to the bind).
+4. Open the new node, hand `f_hid` the GET_REPORT answers again, start its writer, publish the
+   new `digitizer` and `digitizer_mode`.
+5. Wait up to 8 s for the host to configure the device again and say so.
+
+If the new function cannot be made, the gadget is bound again without it (`digitizer_mode`
+"off") and the error is the answer. Refused while the gadget serves the camera (as "Re-plug
+USB": a re-plug removes the UVC node under the running camera), with `digitizer_note` saying so;
+refused while a reset or another switch runs. The mock backend switches at once.
+
+The unsaved-changes list compares the mode in force with `digitizer_saved` (the mode in the
+config file of the instance with the gadget, which that instance tracks); Save writes
+`[hid.otg] digitizer` there.
+
 ## Over the link
 
 The primary forwards pen and touch messages to the helper on the `control` channel unchanged
@@ -188,3 +244,17 @@ from the helper's own control loop, so an older helper, whose state has no `digi
 none; an older helper would also ignore the unknown message types. No link version change. The
 UI's `hid.digitizer` follows the helper's while the pointer comes from it, and is `null` while no
 helper is connected.
+
+A switch and a save go to the helper on `link` (only to a helper whose hello lists the feature
+`digitizer`; an older one answers `helper_unsupported` at once on the primary):
+
+```json
+{"type":"digitizer","id":7,"mode":"pen+touch"}
+{"type":"digitizer_save","id":8,"mode":"pen+touch"}
+{"type":"digitizer_result","id":7,"ok":true,"message":"pen & touch is pen+touch; the target configured the USB device again in 1.4 s"}
+{"type":"digitizer_result","id":8,"ok":false,"code":"refused","message":"not saved: the helper's config file is on a read-only filesystem"}
+```
+
+The helper switches its own gadget (above) and answers within ~20 s; `digitizer_save` writes
+`[hid.otg] digitizer` into the helper's config file. The helper's `hid` state carries
+`digitizer_mode`, `digitizer_saved` and `digitizer_note`, which the primary passes on.

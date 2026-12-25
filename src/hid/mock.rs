@@ -34,7 +34,11 @@ impl MockHid {
     /// and touch without a gadget): it records them like the rest.
     pub fn with_digitizer(mode: DigitizerMode) -> Self {
         let me = Self::new();
-        me.tx.send_modify(|s| s.digitizer = mode.caps());
+        me.tx.send_modify(|s| {
+            s.digitizer = mode.caps();
+            s.digitizer_mode = Some(mode);
+            s.digitizer_saved = Some(mode);
+        });
         me
     }
     /// A mock whose `reset` level works (records it and releases everything; tests of the
@@ -122,6 +126,25 @@ impl HidBackend for MockHid {
     }
     fn wheel(&self, dy: i8) {
         self.push(HidEvent::Wheel { dy });
+    }
+    /// Switches at once (no USB): only with a digitizer mode set (`with_digitizer`).
+    fn set_digitizer(&self, mode: DigitizerMode) -> Result<ResetDone, ResetError> {
+        if self.tx.borrow().digitizer_mode.is_none() {
+            return Err(ResetError::Unsupported(
+                "The mock HID backend has no pen & touch digitizer (set [hid.otg] digitizer)"
+                    .into(),
+            ));
+        }
+        self.tx.send_modify(|s| {
+            s.digitizer = mode.caps();
+            s.digitizer_mode = Some(mode);
+        });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Ok(format!("pen & touch is {} (mock)", mode.name())));
+        Ok(rx)
+    }
+    fn digitizer_saved(&self, mode: DigitizerMode) {
+        self.tx.send_modify(|s| s.digitizer_saved = Some(mode));
     }
     fn pen(&self, s: PenSample) {
         self.push(HidEvent::Pen(s));

@@ -653,6 +653,10 @@ async fn main() -> anyhow::Result<()> {
             cam_sink.as_ref().ok().cloned(),
             media.clone(),
         )?;
+        let h = link::helper::Helper {
+            config_path: Some(config_path.clone()),
+            ..h
+        };
         let task = tokio::spawn(link::helper::run(h));
         if !cfg.server.listen_set {
             tracing::info!(

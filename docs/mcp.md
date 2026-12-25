@@ -49,7 +49,7 @@ access (the NAT/WebRTC tunnel is for the web UI); approving a pairing request is
 | `mouse_scroll` | control | wheel up or down by steps, optionally at x, y |
 | `mouse_drag` | control | press at the first point of a path `[[x, y], ...]`, move through the points holding the button, release at the last (drag and drop, drawing) |
 | `wake_target` | control | wakes the screen (a Shift tap and a pointer nudge that returns; nothing typed or clicked), then waits for a picture: `wait_secs` (0-30, default 5) |
-| `settings_get` | control | the run-time settings and what may be chosen: `video`, `pointer`, `keep_awake` |
+| `settings_get` | control | the run-time settings and what may be chosen: `video`, `pointer`, `keep_awake`, `digitizer` |
 | `settings_set` | control | changes them; a partial object, e.g. `{"video": {"fps_limit": 30}}` |
 | `media_list` | media | the images in `[media] isodir` and the one inserted |
 | `media_insert` | media | insert an image as a CD-ROM or a removable disk |
@@ -83,6 +83,7 @@ any other change. An open settings panel shows video changes when it is opened a
 | `video` | `bitrate_kbps` (100-20000), `fps_limit` (0-120, 0: none), `gop` (0-1000), `auto`, `preset`, `capture` `{width, height, fps}` (resolution and frame rate, one of `capture.modes`), `encoder` (`auto`, `hardware`, `software`), `jpeg_decoder` (`auto`, `hardware`, `software`) |
 | `pointer` | `mode` (`default`, `absolute`, `relative`; [`[hid] pointer`](config.md)), `area` `[x, y, width, height]` in percent |
 | `keep_awake` | `mode` (`off`, `on_stream`, `always`), `idle_secs`, `radius`, `period_ms`, `interval_ms` ([`[hid.keep_awake]`](config.md)) |
+| `digitizer` | `off`, `pen`, `touch` or `pen+touch`: the USB pen & touch device ([digitizer.md](digitizer.md)); the target sees the USB device re-plug. `settings_get` gives `mode` (null when it cannot be set), `capabilities` and `note` |
 
 To keep the target from sleeping, set `keep_awake.mode` to `always`: an AI client is not a
 viewer, so `on_stream` does not run for it alone. It waits while anyone gives input or holds a

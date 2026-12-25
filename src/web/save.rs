@@ -138,8 +138,51 @@ fn input(st: &AppState, ctrl: &Control, cfg: &Config) -> Vec<Change> {
             ),
         ]);
     }
+    c.extend(digitizer(ctrl));
     c.retain(|(_, a, b)| a != b);
     c
+}
+
+/// The pen & touch mode in force and in the config file of the instance with the gadget (the
+/// helper's when the pointer comes from it), when it can be set at run time.
+fn digitizer(ctrl: &Control) -> Option<Change> {
+    let h = ctrl.hid_state();
+    let (now, saved) = (h.digitizer_mode?, h.digitizer_saved?);
+    Some((DIGITIZER_KEY, json!(saved.name()), json!(now.name())))
+}
+
+const DIGITIZER_KEY: &str = "hid.otg.digitizer";
+
+/// Write the pen & touch mode: into this config file (then tell the backend it is saved), or
+/// by the helper into its own.
+async fn save_digitizer(st: &AppState, ctrl: &Control, mode: crate::hid::DigitizerMode) -> Saved {
+    let hid = ctrl.hid();
+    if let Some(rx) = hid.save_digitizer_remote(mode) {
+        return match rx.await {
+            Ok(Ok(_)) => Saved::Config,
+            Ok(Err(crate::hid::ResetError::Refused(_))) => Saved::ReadOnly,
+            Ok(Err(e)) => Saved::Failed(e.to_string()),
+            Err(_) => Saved::Failed("the helper link closed".into()),
+        };
+    }
+    let (cp, ro) = (st.config_path.clone(), st.read_only_check());
+    let r = tokio::task::spawn_blocking(move || {
+        crate::state::save_keys(cp.as_deref(), &*ro, |doc| {
+            crate::config::set_sub_key(
+                doc,
+                "hid",
+                "otg",
+                "digitizer",
+                toml_edit::value(mode.name()),
+            )
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Saved::Failed(e.to_string()));
+    if r == Saved::Config {
+        hid.digitizer_saved(mode);
+    }
+    r
 }
 
 async fn load(st: &AppState) -> Result<Config, String> {
@@ -195,8 +238,20 @@ async fn save(State((st, ctrl)): State<(AppState, Control)>, _: crate::auth::Ses
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let v = video(&st, &cfg).await;
-    let input = input(&st, &ctrl, &cfg);
+    let mut input = input(&st, &ctrl, &cfg);
+    let digi = input
+        .iter()
+        .position(|c| c.0 == DIGITIZER_KEY)
+        .map(|i| input.remove(i));
     let mut results = Vec::new();
+    if let Some((_, _, now)) = digi {
+        if let Some(mode) = now
+            .as_str()
+            .and_then(|m| serde_json::from_value(json!(m)).ok())
+        {
+            results.push(save_digitizer(&st, &ctrl, mode).await);
+        }
+    }
     if !v.changes.is_empty() {
         let now = *st.settings.lock().unwrap_or_else(|e| e.into_inner());
         let (cp, ro) = (st.config_path.clone(), st.read_only_check());

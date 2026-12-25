@@ -27,6 +27,7 @@
 
 mod client_log;
 pub mod codec;
+mod digitizer;
 mod dispatch;
 pub mod keep_awake;
 pub(crate) mod paste;
@@ -322,6 +323,10 @@ pub fn routes(ctrl: Control) -> Router {
         )
         .route("/api/hid/reset", post(reset_hid))
         .route("/api/hid/wake", post(wake::wake_target))
+        .route(
+            "/api/hid/digitizer",
+            axum::routing::put(digitizer::put_digitizer),
+        )
         .route(
             "/api/hid/pointer",
             get(pointer::get_pointer).put(pointer::put_pointer),

@@ -133,7 +133,13 @@ all; a right key with a wrong pinned fingerprint passes the gate and fails in DT
 {"type":"hid_reset","id":1,"level":"reset"}
 {"type":"hid_reset_result","id":1,"ok":true,"message":"released every key and button; the target read the release"}
 {"type":"hid_reset_result","id":2,"ok":false,"code":"refused","message":"Re-plug USB is off: ..."}
+{"type":"digitizer","id":3,"mode":"pen"}
+{"type":"digitizer_result","id":3,"ok":true,"message":"pen & touch is pen; ..."}
 ```
+
+`digitizer`, `digitizer_save` and `digitizer_result` (helper feature `digitizer`): the pen &
+touch digitizer switched and saved on the helper ([digitizer.md](digitizer.md) "Over the
+link").
 
 - `hello` (helper): `link` is the protocol's major version, `functions` what it offers
   (`null` = not offered), `usb` the USB host state of its gadget (the UDC's `state` file),

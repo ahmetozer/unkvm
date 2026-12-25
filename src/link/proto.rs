@@ -33,6 +33,21 @@ pub enum LinkMsg {
     /// Sent only to a helper whose hello lists [`FEATURE_KEEP_AWAKE`]; the helper reports
     /// whether it circles in its control loop's `keep_awake` message.
     KeepAwake(crate::hid::keep_awake::Wire),
+    /// Primary to helper: switch the gadget's pen & touch digitizer to `mode` (docs/digitizer.md).
+    /// Sent only to a helper whose hello lists [`FEATURE_DIGITIZER`]; answered by
+    /// `digitizer_result`.
+    Digitizer {
+        id: u64,
+        mode: crate::hid::DigitizerMode,
+    },
+    /// Primary to helper: write `mode` as `[hid.otg] digitizer` into the helper's config file
+    /// (the primary's Save); answered by `digitizer_result`.
+    DigitizerSave {
+        id: u64,
+        mode: crate::hid::DigitizerMode,
+    },
+    /// Helper to primary: how `digitizer` or `digitizer_save` `id` went.
+    DigitizerResult(ResetResult),
 }
 
 /// In the helper's hello `features`: it answers `hid_reset`.
@@ -42,6 +57,9 @@ pub const FEATURE_KEEP_AWAKE: &str = "keep_awake";
 /// In the helper's hello `features`: it serves virtual media requests on channel 5
 /// (`link::media`; its own `[media]` may still be off, which its answers say).
 pub const FEATURE_MEDIA: &str = "media";
+
+/// In the helper's hello `features`: it answers `digitizer` and `digitizer_save`.
+pub const FEATURE_DIGITIZER: &str = "digitizer";
 
 /// `hid_reset_result`: `ok` with what was done in `message`, or the failure's `code` (as in
 /// `POST /api/hid/reset`) and `message`.

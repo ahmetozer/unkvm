@@ -24,7 +24,10 @@ First public version.
 - USB pen and touch digitizer on the gadget (`[hid.otg] digitizer = "pen" | "touch" |
   "pen+touch"`, off by default; docs/digitizer.md): one more HID function with a Windows Ink
   pen and a 10-contact touchscreen, the Contact Count Maximum answered through `f_hid`'s
-  GET_REPORT ioctl; pen and touch forwarded to a USB helper over the link.
+  GET_REPORT ioctl; pen and touch forwarded to a USB helper over the link. The mode can be
+  changed at run time (Settings › Input "Pen & touch", `PUT /api/hid/digitizer`, MCP
+  `settings_set` `digitizer`; the gadget re-plugs), also on a USB helper, and is written by the
+  web UI's Save into the config file of the instance with the gadget.
 - Primary and helper roles connected by the link; the helper provides USB keyboard, mouse,
   sound card and webcam to the target.
 - Sound from the target to the browser (Opus), viewer microphone and camera to the target.

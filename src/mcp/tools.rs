@@ -279,7 +279,8 @@ pub const TOOLS: &[Tool] = &[
         title: "Read the KVM's settings",
         description: "The settings the web page changes at run time, with what may be chosen: \
             video (bitrate, frame limit, capture mode = resolution and fps, encoder, MJPEG \
-            decoder, presets), pointer (absolute or relative, captured area) and keep_awake.",
+            decoder, presets), pointer (absolute or relative, captured area), keep_awake and \
+            digitizer (the USB pen & touch device: mode, null when it cannot be set).",
         schema: no_args,
         read_only: true,
     },
@@ -292,7 +293,9 @@ pub const TOOLS: &[Tool] = &[
             config file). capture must be one of \
             settings_get's video.capture.modes. pointer.mode relative refuses x, y in the \
             mouse tools. keep_awake.mode always stops the target sleeping: after idle_secs \
-            without input the pointer circles and returns, with no click or key.",
+            without input the pointer circles and returns, with no click or key. digitizer \
+            (off, pen, touch, pen+touch) adds or removes the USB pen & touch device: the target \
+            sees the USB device re-plug and keyboard and mouse drop for a few seconds.",
         schema: || {
             json!({
                 "type": "object",
@@ -341,6 +344,10 @@ pub const TOOLS: &[Tool] = &[
                                     whole frame."
                             }
                         }
+                    },
+                    "digitizer": {
+                        "type": "string", "enum": ["off", "pen", "touch", "pen+touch"],
+                        "description": "The USB pen & touch device (re-plugs the USB device)."
                     },
                     "keep_awake": {
                         "type": "object",
@@ -769,6 +776,7 @@ async fn settings_get(ctx: &Ctx<'_>) -> Result<Outcome, String> {
         "video": video,
         "pointer": c.pointer_info(),
         "keep_awake": c.keep_awake_info(),
+        "digitizer": digitizer_info(c),
     });
     Ok(Outcome::text(
         serde_json::to_string_pretty(&v).unwrap_or_default(),
@@ -776,17 +784,32 @@ async fn settings_get(ctx: &Ctx<'_>) -> Result<Outcome, String> {
     ))
 }
 
+/// The pen & touch digitizer for `settings_get`.
+fn digitizer_info(c: &crate::control::Control) -> Value {
+    let h = c.hid_state();
+    json!({
+        "mode": h.digitizer_mode,
+        "capabilities": h.digitizer,
+        "note": h.digitizer_note,
+    })
+}
+
 async fn settings_set(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
     let o = args.as_object().ok_or("settings must be an object")?;
     if let Some(k) = o
         .keys()
-        .find(|k| !matches!(k.as_str(), "video" | "pointer" | "keep_awake"))
+        .find(|k| !matches!(k.as_str(), "video" | "pointer" | "keep_awake" | "digitizer"))
     {
         return Err(format!("unknown setting group {k:?}"));
     }
     if o.is_empty() {
-        return Err("give video, pointer or keep_awake".into());
+        return Err("give video, pointer, keep_awake or digitizer".into());
     }
+    let digitizer = o
+        .get("digitizer")
+        .map(|v| serde_json::from_value::<crate::hid::DigitizerMode>(v.clone()))
+        .transpose()
+        .map_err(|e| format!("digitizer: {e}"))?;
     // Every group is read before any is applied.
     let pointer = o
         .get("pointer")
@@ -841,6 +864,17 @@ async fn settings_set(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
             .await
             .map_err(|e| format!("keep_awake: {e}{}", applied(&done)))?;
         done.insert("keep_awake".into(), v);
+    }
+    if let Some(m) = digitizer {
+        let (status, v) = c.set_digitizer(m).await;
+        if !status.is_success() {
+            return Err(format!(
+                "digitizer: {}{}",
+                v["error"].as_str().unwrap_or("failed"),
+                applied(&done)
+            ));
+        }
+        done.insert("digitizer".into(), v);
     }
     // Nothing here writes the config file.
     for v in done.values_mut() {

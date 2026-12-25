@@ -154,6 +154,16 @@ pub struct HidState {
     /// Absent from an older unkvm's state, which has none.
     #[serde(default)]
     pub digitizer: Option<DigitizerCaps>,
+    /// The digitizer mode in force when it can be changed at run time (the USB gadget); `None`:
+    /// it cannot be set here.
+    #[serde(default)]
+    pub digitizer_mode: Option<DigitizerMode>,
+    /// The mode in the config file of the instance with the gadget (unsaved changes).
+    #[serde(default)]
+    pub digitizer_saved: Option<DigitizerMode>,
+    /// Why the mode cannot be changed now; `None`: it can (when `digitizer_mode` is set).
+    #[serde(default)]
+    pub digitizer_note: Option<String>,
 }
 
 impl HidState {
@@ -170,6 +180,9 @@ impl HidState {
             connected: None,
             mouse_switchable: false,
             digitizer: None,
+            digitizer_mode: None,
+            digitizer_saved: None,
+            digitizer_note: None,
         }
     }
 }
@@ -368,6 +381,25 @@ pub trait HidBackend: Send + Sync {
     /// backend without a touchscreen.
     fn touch(&self, f: TouchFrame) {
         let _ = f;
+    }
+    /// Switch the digitizer function to `mode` at run time (the target sees a re-plug); the
+    /// receiver completes with what was done. The USB gadget and a helper with one can.
+    fn set_digitizer(&self, mode: DigitizerMode) -> Result<ResetDone, ResetError> {
+        let _ = mode;
+        Err(ResetError::Unsupported(
+            "This HID backend has no pen & touch digitizer to change".into(),
+        ))
+    }
+    /// The digitizer mode `mode` was written into the config file of the instance with the
+    /// gadget (`HidState::digitizer_saved`).
+    fn digitizer_saved(&self, mode: DigitizerMode) {
+        let _ = mode;
+    }
+    /// When the gadget is the helper's: ask it to write `mode` into its config file (the
+    /// receiver completes once written). `None`: the gadget is this instance's.
+    fn save_digitizer_remote(&self, mode: DigitizerMode) -> Option<ResetDone> {
+        let _ = mode;
+        None
     }
     /// Release every key and button. Call when the last client disconnects.
     fn clear(&self);

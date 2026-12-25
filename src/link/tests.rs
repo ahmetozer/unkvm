@@ -115,6 +115,8 @@ fn helper_for(p: &Primary, key: LinkKey) -> (Helper, Arc<MockHid>) {
         hid_reset: true,
         keep_awake: true,
         media: None,
+        digitizer: true,
+        config_path: None,
     };
     h.ctrl.start_keep_awake(false);
     (h, mock)

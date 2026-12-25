@@ -171,16 +171,22 @@ pub fn spec(cfg: &OtgConfig) -> Spec {
     }
     // Last, so the other functions keep their interface numbers (a host keeps its drivers).
     if cfg.digitizer != crate::hid::DigitizerMode::Off {
-        let (desc, len) = d::digitizer(cfg.digitizer.pen(), cfg.digitizer.touch());
-        s.functions.push(Function::Hid(HidFunction {
-            name: DIGITIZER_FUNC,
-            protocol: d::DIGITIZER_PROTOCOL,
-            subclass: d::DIGITIZER_SUBCLASS,
-            report_length: len,
-            report_desc: desc.into(),
-        }));
+        s.functions
+            .push(Function::Hid(digitizer_function(cfg.digitizer)));
     }
     s
+}
+
+/// The digitizer function for `mode` (not off).
+fn digitizer_function(mode: crate::hid::DigitizerMode) -> HidFunction {
+    let (desc, len) = d::digitizer(mode.pen(), mode.touch());
+    HidFunction {
+        name: DIGITIZER_FUNC,
+        protocol: d::DIGITIZER_PROTOCOL,
+        subclass: d::DIGITIZER_SUBCLASS,
+        report_length: len,
+        report_desc: desc.into(),
+    }
 }
 
 fn hid_spec() -> Spec {
@@ -864,6 +870,83 @@ impl Gadget {
         fs::write(&f, &self.udc).with_context(|| format!("binding to UDC {} again", self.udc))?;
         tracing::info!("hid/otg: re-plug: bound to UDC {} again", self.udc);
         Ok(())
+    }
+
+    /// Change the digitizer function at run time: unbind from the UDC, remove the function,
+    /// make it again in `mode` (none for off), bind again. The other functions and their
+    /// `/dev/hidgN` stay; the caller has closed the old digitizer node. The new node, or `None`
+    /// for off. When the new function cannot be made the gadget is bound again without it and
+    /// the error returned; it fails only when it cannot be bound again at all.
+    pub fn set_digitizer(
+        &mut self,
+        mode: crate::hid::DigitizerMode,
+        dev_root: &Path,
+    ) -> Result<Option<PathBuf>> {
+        if !self.live || self.udc.is_empty() {
+            bail!("the gadget is not bound to a UDC");
+        }
+        let udc_file = self.path.join("UDC");
+        tracing::warn!(
+            "hid/otg: digitizer {}: unbinding {} from UDC {}",
+            mode.name(),
+            self.path.display(),
+            self.udc
+        );
+        fs::write(&udc_file, "\n").with_context(|| format!("unbinding from UDC {}", self.udc))?;
+        let made = self.remake_digitizer(mode, dev_root);
+        if made.is_err() {
+            // Leave nothing half made: the gadget goes back without the digitizer.
+            let _ = self.remove_digitizer();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(&udc_file, &self.udc)
+            .with_context(|| format!("binding to UDC {} again", self.udc))?;
+        tracing::info!(
+            "hid/otg: digitizer {}: bound to UDC {} again",
+            mode.name(),
+            self.udc
+        );
+        match made {
+            Ok(node) => {
+                self.digitizer = node.as_ref().map(|_| Ok(()));
+                self.digitizer_dev = node.clone().unwrap_or_default();
+                Ok(node)
+            }
+            Err(e) => {
+                self.digitizer = Some(Err(format!("{e:#}")));
+                self.digitizer_dev = PathBuf::new();
+                Err(e)
+            }
+        }
+    }
+
+    fn remove_digitizer(&mut self) -> Result<()> {
+        let link = self.path.join(PROFILE).join(DIGITIZER_FUNC);
+        if link.symlink_metadata().is_ok() {
+            fs::remove_file(&link).with_context(|| format!("removing {}", link.display()))?;
+        }
+        rmdir(&self.path.join("functions").join(DIGITIZER_FUNC))?;
+        self.spec.functions.retain(|f| f.name() != DIGITIZER_FUNC);
+        Ok(())
+    }
+
+    fn remake_digitizer(
+        &mut self,
+        mode: crate::hid::DigitizerMode,
+        dev_root: &Path,
+    ) -> Result<Option<PathBuf>> {
+        self.remove_digitizer()?;
+        if mode == crate::hid::DigitizerMode::Off {
+            return Ok(None);
+        }
+        let h = digitizer_function(mode);
+        self.add_hid(&h, self.remote_wakeup)?;
+        let src = self.path.join("functions").join(DIGITIZER_FUNC);
+        let profile = self.path.join(PROFILE);
+        std::os::unix::fs::symlink(&src, profile.join(DIGITIZER_FUNC))
+            .with_context(|| format!("symlink {DIGITIZER_FUNC} into {}", profile.display()))?;
+        self.spec.functions.push(Function::Hid(h));
+        Ok(Some(hidg_node(dev_root, &src)?))
     }
 
     fn resolve(&mut self, cfg: &OtgConfig) -> Result<()> {

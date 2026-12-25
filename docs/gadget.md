@@ -122,7 +122,10 @@ extend the absolute pointer's report (kvmd's AC Pan). Pen and touch are a functi
 interface; with it the gadget uses 4 of `usb_f_hid`'s 4 functions and one more interrupt IN
 endpoint (with every other function too, 7 IN: all of the Zero 2 W's). It is opt-in for the
 same reasons as the microphone, and when the gadget cannot be built with it, it is left out
-last of the optional functions (the fallback below).
+last of the optional functions (the fallback below). It can be switched at run time (Settings ›
+Input "Pen & touch"): the gadget is unbound, `hid.usb3` remade, and bound again, a re-plug of
+the whole gadget ([digitizer.md](digitizer.md) "Switching at run time"); refused while the
+gadget serves the camera.
 
 ## Lifecycle
 
