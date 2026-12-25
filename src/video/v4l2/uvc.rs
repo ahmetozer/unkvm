@@ -411,14 +411,24 @@ fn real_lister(path: PathBuf, want: WantMode, tracker: detect::Tracker) -> Liste
     })
 }
 
-/// Looks for a way to set the JPEG quality while the pipeline is stopped.
-fn real_prober(path: PathBuf) -> quality::Prober {
+/// Looks for a way to set the JPEG quality while the pipeline is stopped, on
+/// the device the source opens (found again by `tracker` when renumbered).
+fn real_prober(path: PathBuf, tracker: detect::Tracker) -> quality::Prober {
     Box::new(move || {
-        let path = match path.to_str() {
-            Some(p) if detect::is_auto(p) => detect::resolve(DeviceWant::Uvc)?,
-            _ => path.clone(),
-        };
-        quality::detect(&Arc::new(Device::open(&path).ok()?))
+        let ((dev, _), _) = tracker
+            .open(
+                &path,
+                DeviceWant::Uvc,
+                |p| {
+                    let d = Device::open(p)?;
+                    let c = d.query_cap()?;
+                    Ok((d, c))
+                },
+                |(_, c)| c,
+                detect::scan,
+            )
+            .ok()?;
+        quality::detect(&Arc::new(dev))
     })
 }
 
@@ -711,7 +721,7 @@ impl UvcSource {
             },
             tracker.clone(),
         );
-        let prober = real_prober(cfg.device.clone());
+        let prober = real_prober(cfg.device.clone(), tracker.clone());
         let mut s = Self::build(cfg, Box::new(RealUvcOpener(tracker)), Some(lister));
         s.quality = Arc::new(QualityControl::new(Some(prober)));
         s
