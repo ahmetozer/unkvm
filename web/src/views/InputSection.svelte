@@ -52,7 +52,12 @@
   const touch = input?.touchMode;
   // svelte-ignore state_referenced_locally
   const effective = input?.effectiveMode;
+  // svelte-ignore state_referenced_locally
+  const penAsPen = input?.penAsPen;
   const forced = $derived(!!touch && !!effective && $touch === 'direct' && $effective === 'touchpad');
+  const digitizer = $derived(control.hid?.digitizer ?? null);
+  // The chip that is on: the choice, or what stands in for Touchscreen on a device without it.
+  const chosen = $derived(touch && effective && $touch === 'touchscreen' && !digitizer?.touch ? $effective : touch ? $touch : null);
 
   const ledName: Record<Led, string> = { green: 'green', yellow: 'yellow', red: 'red', gray: 'gray' };
   const out = (v: string | null | undefined) => (v ? v.replace('_', ' ').toUpperCase() : 'not reported');
@@ -103,13 +108,28 @@
       {#snippet head()}<span>Touch</span>{/snippet}
       {#snippet value()}
         <span class="touch" role="radiogroup" aria-label="Touch mode">
-          <button class="chip" role="radio" aria-checked={$touch === 'touchpad'} class:sel={$touch === 'touchpad'} onclick={() => input.setTouchMode('touchpad')}>Touchpad</button>
-          <button class="chip" role="radio" aria-checked={$touch === 'direct'} class:sel={$touch === 'direct'} onclick={() => input.setTouchMode('direct')}>Direct</button>
+          <button class="chip" role="radio" aria-checked={chosen === 'touchpad'} class:sel={chosen === 'touchpad'} onclick={() => input.setTouchMode('touchpad')}>Touchpad</button>
+          <button class="chip" role="radio" aria-checked={chosen === 'direct'} class:sel={chosen === 'direct'} onclick={() => input.setTouchMode('direct')}>Direct</button>
+          {#if digitizer?.touch}
+            <button class="chip" role="radio" aria-checked={chosen === 'touchscreen'} class:sel={chosen === 'touchscreen'} onclick={() => input.setTouchMode('touchscreen')} data-testid="touch-screen">Touchscreen</button>
+          {/if}
         </span>
       {/snippet}
-      On a touch screen. Touchpad: a drag moves the target's pointer, a tap clicks where it is. Direct: tap where you want to click. This browser remembers it.
+      On a touch screen. Touchpad: a drag moves the target's pointer, a tap clicks where it is. Direct: tap where you want to click.{#if digitizer?.touch} Touchscreen: your fingers touch the target's screen, gestures included (up to {digitizer.contacts} at once); pinching no longer zooms this view.{/if} This browser remembers it.
     </HelpTip>
     {#if forced}<p class="why">The pointer is relative, so touch always acts as Touchpad.</p>{/if}
+  {/if}
+  {#if input && penAsPen && digitizer?.pen}
+    <HelpTip label="Pen">
+      {#snippet head()}<span>Pen</span>{/snippet}
+      {#snippet value()}
+        <span class="touch" role="radiogroup" aria-label="Pen">
+          <button class="chip" role="radio" aria-checked={$penAsPen} class:sel={$penAsPen} onclick={() => input.setPenAsPen(true)}>As pen</button>
+          <button class="chip" role="radio" aria-checked={!$penAsPen} class:sel={!$penAsPen} onclick={() => input.setPenAsPen(false)}>As mouse</button>
+        </span>
+      {/snippet}
+      A stylus such as Apple Pencil. As pen: the target gets a real pen, with pressure, tilt, hover, the side button and the eraser where your pen reports them. As mouse: it clicks and drags like a mouse. This browser remembers it.
+    </HelpTip>
   {/if}
 
   <KeepAwakeSection {control} />
@@ -167,7 +187,7 @@
   .actionrow { display: grid; grid-template-columns: 1fr 1fr auto; align-items: start; column-gap: 8px; }
   .actionrow > button.text { min-width: 0; }
   .actionrow :global(.helpq) { margin: 0 -4px; align-self: center; }
-  .touch { display: inline-flex; gap: 6px; }
+  .touch { display: inline-flex; flex-wrap: wrap; gap: 6px; }
   .touch .chip { justify-items: center; text-align: center; padding: 6px 12px; font-size: 0.85rem; }
   .chip {
     min-height: var(--ctl, 44px);

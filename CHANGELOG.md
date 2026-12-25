@@ -18,6 +18,9 @@ First public version.
 - Input: keyboard and mouse through the USB gadget (configfs), or PiKVM-compatible HID
   microcontrollers over SPI or serial; absolute and relative pointer, touch, on-screen keys,
   keep-awake, HID reset line.
+- Pen and touch in the web UI for a device with a USB digitizer (docs/digitizer.md): a stylus
+  as a real pen (pressure, tilt, barrel button, eraser, hover) and a Touchscreen touch mode
+  with multi-touch; without one they drive the mouse as before.
 - Primary and helper roles connected by the link; the helper provides USB keyboard, mouse,
   sound card and webcam to the target.
 - Sound from the target to the browser (Opus), viewer microphone and camera to the target.

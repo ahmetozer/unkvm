@@ -543,3 +543,62 @@ describe('key bar mouse clicks', () => {
     expect(locks).toBe(1);
   });
 });
+
+describe('attachInput with a digitizer', () => {
+  const caps = { pen: true, touch: true, contacts: 10 };
+  const give = () => state.set({ open: true, hid: { mouse_absolute: true, online: true, leds: {}, digitizer: caps } });
+  const pen = (type: string, p: Record<string, unknown>) =>
+    surface.dispatchEvent(ptr(type, { pointerType: 'pen', clientX: 480, clientY: 270, buttons: 0, ...p }));
+  const finger = (type: string, p: Record<string, unknown> = {}) =>
+    surface.dispatchEvent(ptr(type, { pointerType: 'touch', clientX: 480, clientY: 270, ...p }));
+  const types = () => sent.map((m) => m[0]);
+
+  it('sends a pen as pen samples, with its coalesced moves in one message, and no mouse messages', async () => {
+    await flush();
+    give();
+    pen('pointerdown', { buttons: 1, pressure: 0.5 });
+    const coalesced = [1, 2].map((i) => ({ clientX: 480 + i, clientY: 270, buttons: 1, pressure: 0.5 }));
+    pen('pointermove', { buttons: 1, getCoalescedEvents: () => coalesced });
+    pen('pointerup', {});
+    pen('pointerleave', {});
+    await flush();
+    expect(types()).toEqual([8, 8, 8, 8]);
+    expect(sent.map((m) => (m.length - 1) / 9)).toEqual([1, 2, 1, 1]);
+    expect(sent.map((m) => m[1])).toEqual([9, 9, 8, 0]);
+  });
+  it('lifts the pen before release-all when the page loses focus', async () => {
+    await flush();
+    give();
+    pen('pointerdown', { buttons: 1, pressure: 0.5 });
+    sent.length = 0;
+    win.dispatchEvent(ev('blur'));
+    expect(types()).toEqual([8, 6]);
+    expect(sent[0][1]).toBe(0);
+  });
+  it('drives the mouse with a pen when set to As mouse', async () => {
+    await flush();
+    give();
+    input.setPenAsPen(false);
+    pen('pointerdown', { buttons: 1 });
+    pen('pointerup', {});
+    expect(types()).toEqual([3, 2, 2]);
+  });
+  it('Touchscreen sends contact frames, and falls back to the mouse without the digitizer', async () => {
+    await flush();
+    give();
+    input.setTouchMode('touchscreen');
+    finger('pointerdown');
+    finger('pointerdown', { pointerId: 2 });
+    finger('pointerup');
+    finger('pointercancel', { pointerId: 2 });
+    expect(types()).toEqual([9, 9, 9, 9]);
+    expect(sent.map((m) => m[1])).toEqual([1, 2, 2, 1]);
+    sent.length = 0;
+    state.set({ open: true, hid: { mouse_absolute: true, online: true, leds: {}, digitizer: null } });
+    finger('pointerdown');
+    finger('pointerup');
+    await flush();
+    expect(types()).not.toContain(9);
+    expect(types()).toContain(2);
+  });
+});
