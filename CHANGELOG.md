@@ -21,6 +21,10 @@ First public version.
 - Pen and touch in the web UI for a device with a USB digitizer (docs/digitizer.md): a stylus
   as a real pen (pressure, tilt, barrel button, eraser, hover) and a Touchscreen touch mode
   with multi-touch; without one they drive the mouse as before.
+- USB pen and touch digitizer on the gadget (`[hid.otg] digitizer = "pen" | "touch" |
+  "pen+touch"`, off by default; docs/digitizer.md): one more HID function with a Windows Ink
+  pen and a 10-contact touchscreen, the Contact Count Maximum answered through `f_hid`'s
+  GET_REPORT ioctl; pen and touch forwarded to a USB helper over the link.
 - Primary and helper roles connected by the link; the helper provides USB keyboard, mouse,
   sound card and webcam to the target.
 - Sound from the target to the browser (Opus), viewer microphone and camera to the target.

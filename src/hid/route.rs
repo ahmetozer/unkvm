@@ -35,6 +35,7 @@ pub fn merged(k: Option<&HidState>, p: Option<&HidState>) -> HidState {
         s.mouse_absolute = p.mouse_absolute;
         s.mouse_output = p.mouse_output;
         s.mouse_switchable = p.mouse_switchable;
+        s.digitizer = p.digitizer.filter(|_| p.online);
         if k.is_none() {
             s.connected = p.connected;
         }
@@ -109,6 +110,16 @@ impl Drop for RoutedHid {
 }
 
 impl HidBackend for RoutedHid {
+    fn pen(&self, s: super::PenSample) {
+        if let Some(p) = &self.pointer {
+            p.pen(s);
+        }
+    }
+    fn touch(&self, f: super::TouchFrame) {
+        if let Some(p) = &self.pointer {
+            p.touch(f);
+        }
+    }
     fn key(&self, key: Key, down: bool) {
         if let Some(k) = &self.keyboard {
             k.key(key, down);

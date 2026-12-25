@@ -16,8 +16,8 @@ use super::proto::{
 use crate::control::codec::{self, ClientMsg};
 use crate::hid::keep_awake::{KeepAwake, Remote};
 use crate::hid::{
-    merge, HidBackend, HidEvent, HidState, HidStats, Key, MouseButton, ResetDone, ResetError,
-    ResetLevel,
+    merge, HidBackend, HidEvent, HidState, HidStats, Key, MouseButton, PenSample, ResetDone,
+    ResetError, ResetLevel, TouchFrame,
 };
 use crate::webrtc::tunnel::{STREAM_LINK, STREAM_LINK_CONTROL, STREAM_LINK_MEDIA, STREAM_LINK_MIC};
 use crate::webrtc::{TunnelConn, TunnelEvent, TunnelOut};
@@ -191,6 +191,12 @@ impl LinkHid {
         self.publish(&q);
     }
 
+    /// The connected helper's digitizer, from its last `hid` message.
+    fn helper_digitizer(&self) -> Option<crate::hid::DigitizerCaps> {
+        let q = self.lock();
+        q.helper.digitizer.filter(|_| q.up)
+    }
+
     fn take(&self) -> Option<HidEvent> {
         self.lock().events.pop_front()
     }
@@ -215,6 +221,18 @@ impl HidBackend for LinkHid {
     }
     fn wheel(&self, dy: i8) {
         self.push(HidEvent::Wheel { dy });
+    }
+    /// Only to a helper whose state lists a pen (an older helper's has no `digitizer`).
+    fn pen(&self, s: PenSample) {
+        if self.helper_digitizer().is_some_and(|d| d.pen) {
+            self.push(HidEvent::Pen(s));
+        }
+    }
+    /// Only to a helper whose state lists a touchscreen.
+    fn touch(&self, f: TouchFrame) {
+        if self.helper_digitizer().is_some_and(|d| d.touch) {
+            self.push(HidEvent::Touch(f));
+        }
     }
     /// Release-all over the link (the last viewer left).
     fn clear(&self) {
@@ -310,6 +328,8 @@ fn encode(ev: HidEvent) -> Vec<u8> {
         HidEvent::MouseAbs { x, y } => ClientMsg::Abs { x, y },
         HidEvent::MouseRel { dx, dy } => ClientMsg::Rel(vec![(dx, dy)]),
         HidEvent::Wheel { dy } => ClientMsg::Wheel(dy),
+        HidEvent::Pen(s) => ClientMsg::Pen(vec![s]),
+        HidEvent::Touch(f) => ClientMsg::Touch(f),
         HidEvent::Clear => ClientMsg::ReleaseAll,
     })
 }

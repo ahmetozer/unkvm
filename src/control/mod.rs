@@ -374,6 +374,8 @@ impl Tally {
             }
             HidEvent::MouseButton { .. } => self.buttons += 1,
             HidEvent::MouseAbs { .. } | HidEvent::MouseRel { .. } => self.moves += 1,
+            // Pen and touch samples count as moves for the page.
+            HidEvent::Pen(_) | HidEvent::Touch(_) => self.moves += 1,
             HidEvent::Wheel { .. } => self.wheel += 1,
             _ => {}
         }
@@ -476,6 +478,10 @@ async fn send(sock: &mut impl Transport, m: &ServerMsg) -> bool {
 struct Held {
     keys: HashSet<Key>,
     buttons: HashSet<MouseButton>,
+    /// The pen's last sample while it is in range.
+    pen: Option<crate::hid::PenSample>,
+    /// Some finger is down.
+    touch: bool,
 }
 
 impl Held {
@@ -495,6 +501,8 @@ impl Held {
                     self.buttons.remove(&button);
                 }
             }
+            HidEvent::Pen(p) => self.pen = p.in_range().then_some(p),
+            HidEvent::Touch(f) => self.touch = f.any_down(),
             _ => {}
         }
     }
@@ -509,6 +517,13 @@ impl Held {
             button,
             down: false,
         }));
+        // The pen leaves range where it was; every finger lifts.
+        if let Some(p) = self.pen.take() {
+            out.push(HidEvent::Pen(p.out_of_range()));
+        }
+        if std::mem::take(&mut self.touch) {
+            out.push(HidEvent::Touch(crate::hid::TouchFrame::empty()));
+        }
         out
     }
 }
@@ -631,6 +646,13 @@ pub async fn serve(ctrl: Control, session: Session, mut sock: impl Transport, pe
                                     let (x, y) = inner.map_abs(x, y);
                                     ev = HidEvent::MouseAbs { x, y };
                                     *inner.last_abs.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+                                }
+                                // Pen and touch positions are mapped as the absolute pointer's.
+                                HidEvent::Pen(ref mut p) => (p.x, p.y) = inner.map_abs(p.x, p.y),
+                                HidEvent::Touch(ref mut f) => {
+                                    for c in f.contacts_mut() {
+                                        (c.x, c.y) = inner.map_abs(c.x, c.y);
+                                    }
                                 }
                                 _ => {}
                             }
@@ -866,6 +888,15 @@ impl Control {
             ev = HidEvent::MouseAbs { x, y };
             *inner.last_abs.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
         }
+        match &mut ev {
+            HidEvent::Pen(p) => (p.x, p.y) = inner.map_area(p.x, p.y),
+            HidEvent::Touch(f) => {
+                for c in f.contacts_mut() {
+                    (c.x, c.y) = inner.map_area(c.x, c.y);
+                }
+            }
+            _ => {}
+        }
         inner.keep_awake.user_input(Some(&ev));
         let h = &*inner.hid;
         match ev {
@@ -874,6 +905,8 @@ impl Control {
             HidEvent::MouseAbs { x, y } => h.mouse_abs(x, y),
             HidEvent::MouseRel { dx, dy } => h.mouse_rel(dx, dy),
             HidEvent::Wheel { dy } => h.wheel(dy),
+            HidEvent::Pen(p) => h.pen(p),
+            HidEvent::Touch(f) => h.touch(f),
             HidEvent::Clear => h.clear(),
         }
     }

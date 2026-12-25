@@ -4,7 +4,8 @@
 //! Control-channel wire format. No transport types: the same bytes can travel
 //! over a WebSocket or, later, a data channel.
 
-use crate::hid::{HidEvent, HidState, HidStats, Key, MouseButton};
+use crate::hid::digitizer::{Contact, PEN_FLAGS};
+use crate::hid::{HidEvent, HidState, HidStats, Key, MouseButton, PenSample, TouchFrame};
 use serde::Serialize;
 
 pub const T_KEY: u8 = 1;
@@ -14,6 +15,17 @@ pub const T_REL: u8 = 4;
 pub const T_WHEEL: u8 = 5;
 pub const T_RELEASE_ALL: u8 = 6;
 pub const T_PING: u8 = 7;
+/// Pen samples (docs/digitizer.md).
+pub const T_PEN: u8 = 8;
+/// One touch frame (docs/digitizer.md).
+pub const T_TOUCH: u8 = 9;
+
+/// Most pen samples in one message.
+pub const MAX_PEN_SAMPLES: usize = 32;
+/// Bytes of one pen sample: flags, x, y, pressure, tilt x, tilt y.
+const PEN_SAMPLE_LEN: usize = 9;
+/// Bytes of one touch contact: id, flags, x, y.
+const CONTACT_LEN: usize = 6;
 
 /// Most (dx, dy) pairs in one relative-move message.
 pub const MAX_REL_PAIRS: usize = 64;
@@ -37,6 +49,9 @@ pub enum ClientMsg {
     Wheel(i8),
     ReleaseAll,
     Ping(u64),
+    /// Pen samples in order.
+    Pen(Vec<PenSample>),
+    Touch(TouchFrame),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +62,8 @@ pub enum DecodeError {
     BadKey(u8),
     BadButton(u8),
     BadBool(u8),
+    /// Pen or touch flags with bits the contract does not define.
+    BadFlags(u8),
 }
 
 impl std::fmt::Display for DecodeError {
@@ -58,6 +75,7 @@ impl std::fmt::Display for DecodeError {
             Self::BadKey(k) => write!(f, "unknown key id {k}"),
             Self::BadButton(b) => write!(f, "unknown button {b}"),
             Self::BadBool(b) => write!(f, "bad down flag {b}"),
+            Self::BadFlags(b) => write!(f, "bad pen or touch flags {b:#04x}"),
         }
     }
 }
@@ -147,6 +165,53 @@ pub fn decode(buf: &[u8]) -> Result<ClientMsg, DecodeError> {
                 body.try_into().unwrap(),
             )))
         }
+        T_PEN => {
+            if body.is_empty()
+                || body.len() % PEN_SAMPLE_LEN != 0
+                || body.len() / PEN_SAMPLE_LEN > MAX_PEN_SAMPLES
+            {
+                return Err(DecodeError::BadLength);
+            }
+            body.as_chunks::<PEN_SAMPLE_LEN>()
+                .0
+                .iter()
+                .map(|b| {
+                    if b[0] & !PEN_FLAGS != 0 {
+                        return Err(DecodeError::BadFlags(b[0]));
+                    }
+                    Ok(PenSample {
+                        flags: b[0],
+                        x: i16::from_be_bytes([b[1], b[2]]),
+                        y: i16::from_be_bytes([b[3], b[4]]),
+                        pressure: u16::from_be_bytes([b[5], b[6]]),
+                        tilt_x: (b[7] as i8).clamp(-90, 90),
+                        tilt_y: (b[8] as i8).clamp(-90, 90),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map(ClientMsg::Pen)
+        }
+        T_TOUCH => {
+            let (&n, rest) = body.split_first().ok_or(DecodeError::BadLength)?;
+            let n = usize::from(n);
+            if n > crate::hid::digitizer::MAX_CONTACTS || rest.len() != n * CONTACT_LEN {
+                return Err(DecodeError::BadLength);
+            }
+            let mut f = TouchFrame::default();
+            for (i, b) in rest.as_chunks::<CONTACT_LEN>().0.iter().enumerate() {
+                if b[1] & !1 != 0 {
+                    return Err(DecodeError::BadFlags(b[1]));
+                }
+                f.c[i] = Contact {
+                    id: b[0],
+                    tip: b[1] & 1 != 0,
+                    x: i16::from_be_bytes([b[2], b[3]]),
+                    y: i16::from_be_bytes([b[4], b[5]]),
+                };
+            }
+            f.n = n as u8;
+            Ok(ClientMsg::Touch(f))
+        }
         t => Err(DecodeError::UnknownType(t)),
     }
 }
@@ -174,6 +239,28 @@ pub fn encode(m: &ClientMsg) -> Vec<u8> {
             v.extend_from_slice(&t.to_be_bytes());
             v
         }
+        ClientMsg::Pen(ss) => {
+            let mut v = vec![T_PEN];
+            for s in ss {
+                v.push(s.flags);
+                v.extend_from_slice(&s.x.to_be_bytes());
+                v.extend_from_slice(&s.y.to_be_bytes());
+                v.extend_from_slice(&s.pressure.to_be_bytes());
+                v.push(s.tilt_x as u8);
+                v.push(s.tilt_y as u8);
+            }
+            v
+        }
+        ClientMsg::Touch(f) => {
+            let mut v = vec![T_TOUCH, f.n];
+            for c in f.contacts() {
+                v.push(c.id);
+                v.push(c.tip as u8);
+                v.extend_from_slice(&c.x.to_be_bytes());
+                v.extend_from_slice(&c.y.to_be_bytes());
+            }
+            v
+        }
     }
 }
 
@@ -195,6 +282,8 @@ impl ClientMsg {
                 .map(|&(dx, dy)| HidEvent::MouseRel { dx, dy })
                 .collect(),
             ClientMsg::Wheel(d) => vec![HidEvent::Wheel { dy: *d }],
+            ClientMsg::Pen(ss) => ss.iter().map(|&s| HidEvent::Pen(s)).collect(),
+            ClientMsg::Touch(f) => vec![HidEvent::Touch(*f)],
             ClientMsg::ReleaseAll | ClientMsg::Ping(_) => vec![],
         }
     }
@@ -369,6 +458,27 @@ mod tests {
             ClientMsg::Wheel(-3),
             ClientMsg::ReleaseAll,
             ClientMsg::Ping(1 << 52),
+            ClientMsg::Pen(vec![
+                PenSample {
+                    flags: 0x1b,
+                    x: -5,
+                    y: 300,
+                    pressure: 65535,
+                    tilt_x: -90,
+                    tilt_y: 45,
+                },
+                PenSample::default(),
+            ]),
+            ClientMsg::Touch(TouchFrame::empty()),
+            ClientMsg::Touch(
+                TouchFrame::from_contacts(&[Contact {
+                    id: 254,
+                    tip: true,
+                    x: 1,
+                    y: -1,
+                }])
+                .unwrap(),
+            ),
         ];
         for m in msgs {
             assert_eq!(decode(&encode(&m)), Ok(m.clone()), "{m:?}");
@@ -407,6 +517,17 @@ mod tests {
         assert_eq!(decode(&[T_WHEEL]), Err(DecodeError::BadLength));
         assert_eq!(decode(&[T_RELEASE_ALL, 0]), Err(DecodeError::BadLength));
         assert_eq!(decode(&[T_PING, 1, 2]), Err(DecodeError::BadLength));
+        assert_eq!(decode(&[T_PEN]), Err(DecodeError::BadLength));
+        assert_eq!(
+            decode(&[T_PEN, 0x20, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Err(DecodeError::BadFlags(0x20))
+        );
+        assert_eq!(decode(&[T_TOUCH]), Err(DecodeError::BadLength));
+        assert_eq!(
+            decode(&[T_TOUCH, 1, 0, 1, 0, 0]),
+            Err(DecodeError::BadLength)
+        );
+        assert_eq!(decode(&[T_TOUCH, 11]), Err(DecodeError::BadLength));
     }
 
     #[test]

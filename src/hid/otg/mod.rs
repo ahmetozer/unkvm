@@ -11,6 +11,7 @@
 //! (`kvmd/plugins/hid/otg/`, GPL-3.0); see docs/gadget.md.
 
 pub mod descriptors;
+mod digitizer;
 pub mod gadget;
 pub mod queue;
 #[cfg(test)]
@@ -21,7 +22,9 @@ use super::{
     MouseOutput, ResetDone, ResetError, ResetLevel,
 };
 use gadget::Gadget;
-use queue::{KeyboardReport, PointerReport, Report, ReportQueue, PTR_ABS, PTR_REL};
+use queue::{
+    DigitizerReport, KeyboardReport, PointerReport, Report, ReportQueue, PTR_ABS, PTR_REL,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -98,6 +101,10 @@ pub struct OtgConfig {
     /// own: set at start when `[media] isodir` is set and usable (docs/virtual-media.md).
     #[serde(skip)]
     pub mass_storage: bool,
+    /// Give the gadget a pen and/or touch digitizer function (docs/digitizer.md): `"off"`
+    /// (default), `"pen"`, `"touch"` or `"pen+touch"`. Changing it changes the USB device the
+    /// target sees, so it is read at start only.
+    pub digitizer: crate::hid::DigitizerMode,
 }
 
 impl Default for OtgConfig {
@@ -128,6 +135,7 @@ impl Default for OtgConfig {
             camera: false,
             camera_frames: Vec::new(),
             mass_storage: false,
+            digitizer: crate::hid::DigitizerMode::Off,
         }
     }
 }
@@ -182,8 +190,15 @@ pub const REPLUG_CAMERA: &str = "Re-plug USB is off: this USB gadget also serves
 const DEV_KBD: usize = 0;
 const DEV_ABS: usize = 1 + PTR_ABS;
 const DEV_REL: usize = 1 + PTR_REL;
-const DEVICES: usize = 3;
-const DEV_WHAT: [&str; DEVICES] = ["keyboard", "absolute pointer", "relative pointer"];
+/// The pen and touch digitizer (only with `[hid.otg] digitizer`).
+const DEV_DIGI: usize = 3;
+const DEVICES: usize = 4;
+const DEV_WHAT: [&str; DEVICES] = [
+    "keyboard",
+    "absolute pointer",
+    "relative pointer",
+    "digitizer",
+];
 
 /// A queue plus the writer's in-flight flag, shared by the input side and one writer thread.
 struct Lane<T: Report> {
@@ -202,11 +217,12 @@ struct LaneState<T: Report> {
 
 impl<T: Report> Lane<T> {
     fn new(what: &'static str, base: usize) -> Self {
+        Self::with_queue(what, base, ReportQueue::default())
+    }
+
+    fn with_queue(what: &'static str, base: usize, q: ReportQueue<T>) -> Self {
         Self {
-            q: Mutex::new(LaneState {
-                q: ReportQueue::default(),
-                busy: false,
-            }),
+            q: Mutex::new(LaneState { q, busy: false }),
             cv: Condvar::new(),
             what,
             base,
@@ -370,7 +386,7 @@ fn button_bit(b: MouseButton) -> u8 {
     }
 }
 
-/// kvmd `MouseRange.remap(v, 0, 32767)`: -32768..=32767 onto 0..=32767.
+/// kvmd `MouseRange.remap(v, 0, 32767)`: -32768..=32767 onto 0..=32767 (also the digitizer's).
 fn remap_abs(v: i16) -> u16 {
     ((v as i32 + 32768) * 32767 / 65535) as u16
 }
@@ -457,6 +473,8 @@ pub struct OtgHid {
     camera: Option<Result<Arc<crate::camera::uvc::Sink>, String>>,
     /// The gadget's virtual media drive (its LUN directory), or why there is none.
     media: Option<Result<PathBuf, String>>,
+    /// The pen and touch digitizer, when the gadget has it.
+    digitizer: Option<Arc<digitizer::Digitizer>>,
 }
 
 /// Open the bound gadget's UVC video node and start its sink (the gadget is off the bus until
@@ -733,6 +751,7 @@ impl OtgHid {
         let kbd_reader = kbd.try_clone()?;
         let mic = gadget.microphone();
         let media = gadget.media();
+        let gadget_digitizer = gadget.digitizer();
         match &media {
             Some(Ok(lun)) => tracing::info!(
                 "hid/otg: virtual media drive {} bound ({})",
@@ -773,6 +792,33 @@ impl OtgHid {
             Some(gadget),
         );
         me.set_relative_buttons(cfg.relative_buttons);
+        match gadget_digitizer {
+            Some(Ok(node)) => match open_device(&node, false, timeout) {
+                Ok(f) => {
+                    match digitizer::preload_get_report(&f, cfg.digitizer) {
+                        Ok(()) => {}
+                        Err(e) if e.raw_os_error() == Some(libc::ENOTTY) => tracing::warn!(
+                            "hid/otg: this kernel's f_hid cannot answer GET_REPORT (no \
+                             GADGET_HID_WRITE_GET_REPORT, kernel 6.12 or later has it): the host \
+                             reads zeros for the touchscreen's Contact Count Maximum (Linux falls \
+                             back to the descriptor; Windows may not start the touchscreen)"
+                        ),
+                        Err(e) => tracing::warn!(
+                            "hid/otg: handing the digitizer's GET_REPORT answers to f_hid: {e}"
+                        ),
+                    }
+                    tracing::info!(
+                        "hid/otg: digitizer ({}) {}",
+                        cfg.digitizer.name(),
+                        node.display()
+                    );
+                    me.attach_digitizer(cfg.digitizer, Box::new(f));
+                }
+                Err(e) => tracing::warn!("hid/otg: no digitizer: {e:#}"),
+            },
+            Some(Err(e)) => tracing::warn!("hid/otg: no digitizer function: {e}"),
+            None => {}
+        }
         me.microphone = mic;
         me.camera = camera;
         me.media = media;
@@ -811,11 +857,16 @@ impl OtgHid {
         } else {
             MouseOutput::UsbRel
         });
+        let digi_path = gadget
+            .as_ref()
+            .and_then(|g| g.digitizer())
+            .and_then(Result::ok);
         let paths: [Option<&Path>; DEVICES] = match &gadget {
             Some(g) => [
                 Some(g.keyboard_device()),
                 Some(g.pointer_device()),
                 Some(g.pointer_rel_device()),
+                digi_path.as_deref(),
             ],
             None => [None; DEVICES],
         };
@@ -881,6 +932,39 @@ impl OtgHid {
             microphone: None,
             camera: None,
             media: None,
+            digitizer: None,
+        }
+    }
+
+    /// Add the digitizer: its writer thread and the capability in the state.
+    pub(crate) fn attach_digitizer(
+        &mut self,
+        mode: crate::hid::DigitizerMode,
+        io: Box<dyn ReportIo>,
+    ) {
+        let lane = Arc::new(Lane::with_queue(
+            "digitizer",
+            DEV_DIGI,
+            ReportQueue::new(queue::DIGITIZER_CAP, queue::DIGITIZER_MERGE_AT),
+        ));
+        let (l, sh) = (lane.clone(), self.shared.clone());
+        let t = std::thread::Builder::new()
+            .name("hid-otg-digi".into())
+            .spawn(move || writer_loop(l, vec![io], sh))
+            .expect("spawn thread");
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(t);
+        self.digitizer = Some(Arc::new(digitizer::Digitizer::new(mode, lane)));
+        self.shared.tx.send_modify(|s| s.digitizer = mode.caps());
+    }
+
+    fn push_digi(&self, reports: impl IntoIterator<Item = DigitizerReport>) {
+        let Some(dz) = &self.digitizer else { return };
+        for r in reports {
+            self.shared.counters()[DEV_DIGI].queued += 1;
+            dz.lane.push(r);
         }
     }
 
@@ -939,7 +1023,10 @@ impl OtgHid {
     /// Wait until every queued report was written or given up. For tests and stopping.
     pub(crate) fn wait_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
-        while !(self.kbd.idle() && self.ptr.idle()) {
+        while !(self.kbd.idle()
+            && self.ptr.idle()
+            && self.digitizer.as_ref().is_none_or(|d| d.lane.idle()))
+        {
             if Instant::now() >= end {
                 return false;
             }
@@ -958,13 +1045,27 @@ struct ResetCtx {
     udc_state: Option<PathBuf>,
     /// The absolute pointer's position, for its "no button" report.
     at: (u16, u16),
+    /// The digitizer, when the gadget has it: its pen and fingers are lifted too.
+    digitizer: Option<Arc<digitizer::Digitizer>>,
+    /// Release reports queued by the last [`ResetCtx::release_queues`].
+    released: std::sync::atomic::AtomicUsize,
 }
 
 impl ResetCtx {
     /// Forget what is queued; queue "nothing held" on the keyboard and both pointers. The
     /// number of queued reports dropped.
     fn release_queues(&self) -> usize {
-        let dropped = self.kbd.lock().q.clear() + self.ptr.lock().q.clear();
+        let mut dropped = self.kbd.lock().q.clear() + self.ptr.lock().q.clear();
+        let mut released = 3;
+        if let Some(dz) = &self.digitizer {
+            dropped += dz.lane.lock().q.clear();
+            for r in dz.release() {
+                self.shared.counters()[DEV_DIGI].queued += 1;
+                dz.lane.push(r);
+                released += 1;
+            }
+        }
+        self.released.store(released, Ordering::Relaxed);
         let zero = |absolute| PointerReport {
             absolute,
             buttons: 0,
@@ -989,7 +1090,10 @@ impl ResetCtx {
 
     fn idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
-        while !(self.kbd.idle() && self.ptr.idle()) {
+        while !(self.kbd.idle()
+            && self.ptr.idle()
+            && self.digitizer.as_ref().is_none_or(|d| d.lane.idle()))
+        {
             if Instant::now() >= end || self.shared.stop.load(Ordering::Acquire) {
                 return false;
             }
@@ -1034,7 +1138,7 @@ impl ResetCtx {
                  so nothing is held when it does"
             ));
         }
-        if !idle || written < DEVICES as u64 {
+        if !idle || written < self.released.load(Ordering::Relaxed) as u64 {
             return Ok(format!(
                 "{what}; the release is queued, the target has not read it yet{usb_note}"
             ));
@@ -1058,6 +1162,8 @@ impl OtgHid {
             gadget: self.gadget.clone(),
             udc_state: self.udc_state.clone(),
             at: (i.x, i.y),
+            digitizer: self.digitizer.clone(),
+            released: Default::default(),
         }
     }
 
@@ -1207,8 +1313,24 @@ impl HidBackend for OtgHid {
         self.send_ptr(&i, 0, 0, clamp_delta(dy));
     }
 
-    /// Release every key and button. Sends only what is needed: nothing when nothing is held.
+    fn pen(&self, s: crate::hid::PenSample) {
+        if let Some(dz) = &self.digitizer {
+            self.push_digi(dz.pen(s));
+        }
+    }
+
+    fn touch(&self, f: crate::hid::TouchFrame) {
+        if let Some(dz) = &self.digitizer {
+            self.push_digi(dz.touch(&f));
+        }
+    }
+
+    /// Release every key and button, lift the pen and every finger. Sends only what is needed:
+    /// nothing when nothing is held.
     fn clear(&self) {
+        if let Some(dz) = &self.digitizer {
+            self.push_digi(dz.release());
+        }
         let mut i = self.lock();
         let held_kbd = i.kbd_dirty || i.mods != 0 || i.keys != [0; 6];
         i.mods = 0;
@@ -1240,6 +1362,9 @@ impl HidBackend for OtgHid {
         }
         self.kbd.cv.notify_all();
         self.ptr.cv.notify_all();
+        if let Some(dz) = &self.digitizer {
+            dz.lane.cv.notify_all();
+        }
         let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
         for h in threads {
             let _ = h.join();
@@ -1315,6 +1440,10 @@ fn replug(ctx: &ResetCtx, dropped_note: &str) -> Result<String, ResetError> {
         state = ctx.udc().unwrap_or_default();
         if state == "configured" {
             let before = ctx.shared.counters().clone();
+            // The host enumerated the digitizer again: nothing of it is held.
+            if let Some(dz) = &ctx.digitizer {
+                dz.forget();
+            }
             ctx.release_queues();
             return ctx.finish(
                 &before,
