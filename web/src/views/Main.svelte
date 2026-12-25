@@ -39,7 +39,8 @@
   import { getSettings } from '../lib/bandwidth';
   import { request, type LinkKind } from '../lib/link';
   import McpNotice from './McpNotice.svelte';
-  import { fetchMcp, type McpState } from '../lib/mcp';
+  import { aiIndicator, fetchMcp, type McpState } from '../lib/mcp';
+  import { clearance, DEFAULT_TOOLBAR, loadToolbar, saveToolbar, type ToolbarPrefs } from '../lib/toolbardock';
 
   let {
     signOut,
@@ -129,8 +130,17 @@
     settingsSection = section;
     settingsOpen = true;
   }
-  // While the panel is open nothing typed, clicked or touched goes to the remote machine.
-  $effect(() => input?.setPaused(settingsOpen));
+  // Where the toolbar is (a dock or a free place) and whether it is collapsed (per browser).
+  let toolbar = $state<ToolbarPrefs>(loadToolbar(store));
+  function setToolbar(p: ToolbarPrefs) {
+    toolbar = p;
+    saveToolbar(store, p);
+  }
+  let toolbarDragging = $state(false);
+  const docked = $derived(toolbar.mode === 'dock' ? (toolbar.dock[0] === 't' ? 'top' : 'bottom') : null);
+  let toolbarBox = $state<{ top: number; bottom: number } | null>(null);
+  // While the panel is open or the toolbar is dragged nothing typed, clicked or touched goes to the remote machine.
+  $effect(() => input?.setPaused(settingsOpen || toolbarDragging));
   // AI access (MCP): asked every 3 s while it is on, so a pairing request shows at once.
   let mcp = $state<McpState | null>(null);
   async function refreshMcp() {
@@ -232,11 +242,22 @@
   const box = $derived(
     stageBox({
       viewport: vp,
-      barHeight: keysOpen ? barH : 0,
+      // A toolbar at the bottom sits above the key bar: keep the picture above it while the keyboard leaves little room.
+      barHeight: keysOpen ? barH + (kbInset > 0 && docked === 'bottom' && !toolbar.collapsed ? TOOLBAR_RESERVE : 0) : 0,
       keyboardOpen: keysOpen && kbInset > 0,
-      topReserve: TOOLBAR_RESERVE + safeTop,
+      topReserve: docked === 'top' ? TOOLBAR_RESERVE + safeTop : safeTop,
     }),
   );
+  // A bottom toolbar: above the on-screen keys, and the bottom notes above the toolbar.
+  const lift = $derived(keysOpen ? kbInset + barH + 8 : null);
+  // The notices keep clear of the toolbar, wherever it is.
+  const notes = $derived.by(() => {
+    void vp.height; // the window was resized
+    const floor = window.innerHeight - (keysOpen ? kbInset + barH : 0);
+    // Until the toolbar is measured: its place at the top.
+    return clearance(toolbarBox ?? { top: safeTop + 8, bottom: safeTop + 58 }, safeTop, floor);
+  });
+  const chipLift = $derived(notes.above > 0 ? notes.above + (keysOpen ? kbInset + barH : 0) : 0);
   const status = $derived(
     screen.kind === 'playing'
       ? control.video && control.video.width
@@ -258,7 +279,7 @@
   );
 </script>
 
-<div class="root">
+<div class="root" style:--dock-clear="{notes.above}px" style:--chip-lift="{chipLift}px" style:--notice-top={notes.below === null ? null : `${notes.below}px`}>
   <!-- With the key bar open the picture shrinks to the space above it (and above the system keyboard),
        so nothing of the remote screen is hidden behind them. -->
   <div class="stage" style:left="{box.left}px" style:top="{box.top}px" style:width="{box.width}px" style:height="{box.height}px">
@@ -277,8 +298,20 @@
   {#if mode.notice}
     <button class="offline note notice" onclick={() => session?.dismissNotice()}>{mode.notice} <span aria-hidden="true">✕</span></button>
   {/if}
-  <McpNotice st={mcp} onOpen={() => openSettings('ai')} onChange={() => void refreshMcp()} />
-  <Toolbar {status} {tone} {linkKind} onSettings={() => openSettings()}>
+  <McpNotice st={mcp} onChange={() => void refreshMcp()} />
+  <Toolbar
+    {status}
+    {tone}
+    {linkKind}
+    prefs={toolbar}
+    onPrefs={setToolbar}
+    onDragging={(d) => (toolbarDragging = d)}
+    onBox={(b) => (toolbarBox = b)}
+    {lift}
+    ai={aiIndicator(mcp)}
+    onAi={() => openSettings('ai')}
+    onSettings={() => openSettings()}
+  >
     {#snippet extra()}
       {#if sound}<SoundButton view={sound.view} onToggle={() => session?.toggleSound()} onExplain={() => openSettings('sound')} />{/if}
       {#if mic && mic.status && mic.status.source !== 'off'}<MicButton view={mic.view} onToggle={() => session?.toggleMic()} onExplain={() => openSettings('sound')} />{/if}
@@ -321,6 +354,7 @@
       setVolume={(v) => session?.setVolume(v)}
       {mcp}
       refreshMcp={() => void refreshMcp()}
+      resetToolbar={() => setToolbar({ ...DEFAULT_TOOLBAR })}
     />
   {/if}
   {#if pasteText !== null}<PasteDialog initial={pasteText} onSend={sendPaste} onClose={() => (pasteText = null)} />{/if}
@@ -332,7 +366,7 @@
   .offline {
     position: absolute;
     left: 50%;
-    bottom: calc(12px + var(--sab));
+    bottom: calc(12px + var(--sab) + var(--chip-lift, 0px));
     translate: -50% 0;
     padding: 6px 12px;
     border-radius: 999px;
@@ -342,8 +376,8 @@
     z-index: 4;
     pointer-events: none;
   }
-  .offline.input-error { top: calc(72px + var(--sat)); bottom: auto; max-width: min(90vw, 40rem); border-radius: 12px; text-align: center; }
+  .offline.input-error { top: var(--notice-top, calc(8px + var(--sat))); bottom: auto; max-width: min(90vw, 40rem); border-radius: 12px; text-align: center; }
   .offline.warn { background: var(--panel); color: var(--text); border: 1px solid var(--warn); }
   .offline.note { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
-  .offline.notice { bottom: calc(52px + var(--sab)); pointer-events: auto; cursor: pointer; font: inherit; font-size: 0.85rem; max-width: min(90vw, 36rem); }
+  .offline.notice { bottom: calc(52px + var(--sab) + var(--chip-lift, 0px)); pointer-events: auto; cursor: pointer; font: inherit; font-size: 0.85rem; max-width: min(90vw, 36rem); }
 </style>

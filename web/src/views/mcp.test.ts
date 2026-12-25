@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Ahmet OZER
 
-// AI access (MCP), rendered on the server side: the request on the main screen, the badge, and
-// Settings > AI access.
+// AI access (MCP), rendered on the server side: the request on the main screen, the toolbar's AI
+// button, and Settings > AI access.
 import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import McpNotice from './McpNotice.svelte';
 import McpSection from './McpSection.svelte';
+import Toolbar from './Toolbar.svelte';
+import { aiIndicator } from '../lib/mcp';
 import type { McpState } from '../lib/mcp';
 
 const st: McpState = {
@@ -28,7 +30,7 @@ const html = (c: any, props: any) => render(c as never, { props }).body;
 const count = (h: string, id: string) => (h.match(new RegExp(`data-testid="${id}"`, 'g')) ?? []).length;
 
 describe('McpNotice', () => {
-  it('shows a pending request with its code, the scope choice and approve/deny, and the badge', () => {
+  it('shows a pending request with its code, the scope choice and approve/deny', () => {
     const h = html(McpNotice, { st });
     expect(count(h, 'mcp-request')).toBe(1);
     expect(h).toContain('K7M-4Q2');
@@ -38,12 +40,28 @@ describe('McpNotice', () => {
     expect(count(h, 'mcp-approve')).toBe(1);
     expect(count(h, 'mcp-deny')).toBe(1);
     expect(h).toContain('Until restart');
-    expect(h).toMatch(/data-testid="mcp-badge"[^>]*>.*AI connected \(claude-code\)/s);
   });
-  it('shows nothing without requests or connected clients, or when MCP is off', () => {
+  it('shows nothing without requests, or when MCP is off', () => {
     expect(count(html(McpNotice, { st: { enabled: false } }), 'mcp-pending')).toBe(0);
-    const h = html(McpNotice, { st: { ...st, pending: [], sessions: [] } });
-    expect(count(h, 'mcp-pending') + count(h, 'mcp-badge')).toBe(0);
+    expect(count(html(McpNotice, { st: { ...st, pending: [] } }), 'mcp-pending')).toBe(0);
+  });
+});
+
+describe('Toolbar', () => {
+  const bar = (props: object = {}) => html(Toolbar, { status: 'Live', tone: 'ok', onSettings: () => {}, ...props });
+  it('has the AI button only while an AI client has access', () => {
+    const h = bar({ ai: aiIndicator(st) });
+    expect(h).toMatch(/aria-label="AI connected \(claude-code\)".*data-testid="ai-button"/);
+    expect(count(bar({ ai: aiIndicator({ ...st, sessions: [] }) }), 'ai-button')).toBe(0);
+    expect(count(bar({ ai: aiIndicator({ enabled: false }) }), 'ai-button')).toBe(0);
+  });
+  it('has a handle, and a pill only while collapsed', () => {
+    const h = bar();
+    expect(h).toContain('aria-label="Move toolbar"');
+    expect(h).not.toContain('Show toolbar');
+    const c = bar({ prefs: { mode: 'dock', dock: 'br', collapsed: true }, ai: 'AI connected (claude-code)' });
+    expect(count(c, 'toolbar-pill')).toBe(1);
+    expect(c).toContain('Show toolbar. AI connected (claude-code)');
   });
 });
 

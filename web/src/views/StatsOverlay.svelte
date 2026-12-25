@@ -78,7 +78,7 @@
   aside {
     position: absolute;
     left: calc(10px + var(--sal));
-    bottom: calc(10px + var(--sab));
+    bottom: calc(10px + var(--sab) + var(--dock-clear, 0px));
     width: min(300px, calc(100vw - 20px - var(--sal) - var(--sar)));
     padding: 12px 14px;
     background: color-mix(in srgb, var(--panel) 88%, transparent);
