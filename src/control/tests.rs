@@ -1466,6 +1466,7 @@ async fn wake_without_a_position_uses_the_centre_of_the_pointer_area() {
     let c = direct(hid.clone()).with_pointer(crate::hid::PointerSettings {
         mode: Default::default(),
         area: crate::hid::pointer::Area::from_percent([50.0, 0.0, 50.0, 100.0]).unwrap(),
+        ..Default::default()
     });
     let (st, v) = run_wake(&c, Instant::now()).await;
     assert_eq!(st, 200, "{v}");

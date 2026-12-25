@@ -587,6 +587,8 @@ async fn main() -> anyhow::Result<()> {
                  a side, x + width and y + height at most 100"
             )
         })?,
+        bars: cfg.hid.pointer_bars,
+        content: None,
     };
     cfg.hid
         .keep_awake

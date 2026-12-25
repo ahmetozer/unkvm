@@ -4,10 +4,11 @@
 //! `GET`/`PUT /api/hid/pointer`: the pointer settings ([`crate::hid::pointer`]) shared by every
 //! viewer. Applied in memory at once and published to every control socket (`pointer` message,
 //! and `hid` with the resulting `mouse_absolute`), then saved into the config file (`[hid]
-//! pointer`, `pointer_area`) unless its filesystem is read-only, like the video settings.
+//! pointer`, `pointer_area`, `pointer_bars`) by the web UI's Save, like the video settings.
+//! The message also carries the black bars found on the picture now (`content`).
 
 use super::{Control, Inner};
-use crate::hid::pointer::{Area, PointerMode, PointerSettings};
+use crate::hid::pointer::{Area, BarsMode, PointerMode, PointerSettings};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -31,6 +32,11 @@ pub struct PointerInfo {
     pub switchable: bool,
     /// The page drives the absolute pointer.
     pub absolute: bool,
+    /// Whether the pointer is mapped through the picture inside black bars.
+    pub bars: BarsMode,
+    /// The picture inside the black bars found now (`{width, height, x, y, w, h}`, pixels of
+    /// a `width` x `height` frame), or null: none found. Reported in either `bars` mode.
+    pub content: Option<crate::video::bars::Content>,
 }
 
 impl PointerInfo {
@@ -40,6 +46,8 @@ impl PointerInfo {
             area: s.area.percent(),
             switchable: hid.mouse_switchable,
             absolute: s.absolute(hid.mouse_absolute, hid.mouse_switchable),
+            bars: s.bars,
+            content: s.content,
         }
     }
 }
@@ -61,6 +69,8 @@ pub struct Patch {
     pub mode: Option<PointerMode>,
     /// `[x, y, width, height]` in percent of the target's absolute range.
     pub area: Option<[f64; 4]>,
+    /// `"auto"`: through the picture inside black bars; `"off"`: the whole frame.
+    pub bars: Option<BarsMode>,
 }
 
 fn bad(msg: &str) -> Response {
@@ -72,7 +82,7 @@ pub(super) async fn put_pointer(
     body: Result<Json<Patch>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(Json(patch)) = body else {
-        return bad("expected {\"mode\": \"default\" | \"absolute\" | \"relative\", \"area\": [x, y, w, h]}");
+        return bad("expected {\"mode\": \"default\" | \"absolute\" | \"relative\", \"area\": [x, y, w, h], \"bars\": \"auto\" | \"off\"}");
     };
     match ctrl.set_pointer(patch).await {
         Ok(v) => Json(v).into_response(),
@@ -107,22 +117,27 @@ async fn apply(inner: &Inner, patch: Patch) -> Result<Value, String> {
     };
     let store = &inner.pointer_store;
     let _one = store.put.lock().await;
-    let mut new: PointerSettings = *inner.pointer.borrow();
-    if let Some(m) = patch.mode {
-        new.mode = m;
-    }
-    if let Some(a) = area {
-        new.area = a;
-    }
+    let mut new = PointerSettings::default();
     inner.pointer.send_if_modified(|s| {
-        let changed = *s != new;
-        *s = new;
-        changed
+        // In place: the bars found (`content`) may change meanwhile.
+        let before = *s;
+        if let Some(m) = patch.mode {
+            s.mode = m;
+        }
+        if let Some(a) = area {
+            s.area = a;
+        }
+        if let Some(b) = patch.bars {
+            s.bars = b;
+        }
+        new = *s;
+        *s != before
     });
     tracing::info!(
-        "hid: pointer {}, area {:?} %",
+        "hid: pointer {}, area {:?} %, bars {}",
         new.mode.name(),
-        new.area.percent()
+        new.area.percent(),
+        new.bars.name()
     );
     Ok(describe(inner))
 }

@@ -144,6 +144,7 @@ impl AppState {
             ctrl.clone(),
             cfg.video.source.clone(),
         ));
+        tokio::spawn(crate::video::bars::watch(pipeline.clone(), ctrl.clone()));
         let public_addrs = crate::remote::public::PublicAddrs::default();
         let audio = crate::audio::Audio::from_config(&cfg.audio, &cfg.video.device);
         match audio.as_ref().map(|a| a.status()) {

@@ -333,6 +333,12 @@ pub const TOOLS: &[Tool] = &[
                                 "type": "array", "minItems": 4, "maxItems": 4,
                                 "items": { "type": "number" },
                                 "description": "[x, y, width, height] in percent."
+                            },
+                            "bars": {
+                                "type": "string", "enum": ["auto", "off"],
+                                "description": "auto: the web page's pointer goes through \
+                                    the picture inside black bars found around it; off: the \
+                                    whole frame."
                             }
                         }
                     },
@@ -591,11 +597,29 @@ async fn picture(ctx: &Ctx<'_>, f: &JpegFrame, full: bool) -> Outcome {
     let screen = if full {
         pointer::Screen::full(f.width, f.height)
     } else {
-        let jpeg = f.data.clone();
-        let bars = tokio::task::spawn_blocking(move || pointer::find_bars_jpeg(&jpeg))
-            .await
-            .unwrap_or(pointer::Bars::Unsure);
-        pointer::next_screen(f.width, f.height, bars, ctx.hub.screen(ctx.session))
+        let (jpeg, w, h) = (f.data.clone(), f.width, f.height);
+        let sample =
+            tokio::task::spawn_blocking(move || crate::video::bars::analyse_jpeg(&jpeg, w, h))
+                .await
+                .ok()
+                .flatten();
+        // The same look serves the web pointer's detector; this session starts from what that
+        // one concluded.
+        if let Some(s) = sample {
+            ctx.deps.ctrl.observe_bars(s);
+        }
+        let shared = ctx.deps.ctrl.pointer().content.map(|c| pointer::Screen {
+            width: c.width,
+            height: c.height,
+            area: c.area,
+        });
+        let bars = sample.map_or(pointer::Bars::Unsure, |s| s.bars);
+        pointer::next_screen(
+            f.width,
+            f.height,
+            bars,
+            ctx.hub.screen(ctx.session).or(shared),
+        )
     };
     ctx.hub.set_screen(ctx.session, screen);
     let area = if screen.has_bars() {

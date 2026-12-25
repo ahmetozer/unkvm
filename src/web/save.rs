@@ -106,6 +106,11 @@ fn input(st: &AppState, ctrl: &Control, cfg: &Config) -> Vec<Change> {
             json!(now.mode.name()),
         ),
         ("hid.pointer_area", json!(area), json!(now.area.percent())),
+        (
+            "hid.pointer_bars",
+            json!(cfg.hid.pointer_bars.name()),
+            json!(now.bars.name()),
+        ),
     ];
     if !st.helper {
         let (f, n) = (cfg.hid.keep_awake, ctrl.keep_awake().settings());

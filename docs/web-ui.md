@@ -111,7 +111,7 @@ first:
 
 | Input | Absolute backend | Relative backend |
 |---|---|---|
-| Desktop mouse, pen | position over the picture, letterbox and zoom accounted for (mapped on the server into the captured display's area of the target's range, `[hid] pointer_area`) | the pointer's own travel 1:1 as remote pixels; with "Lock the pointer on click" (this browser, off by default) pointer lock on click and `movementX/Y` |
+| Desktop mouse, pen | position over the picture, letterbox and zoom accounted for (mapped on the server through the picture inside black bars when there are any, then into the captured display's area of the target's range, `[hid] pointer_area`) | the pointer's own travel 1:1 as remote pixels; with "Lock the pointer on click" (this browser, off by default) pointer lock on click and `movementX/Y` |
 | Touchpad drag | a virtual cursor (0..1 over the picture) moves by finger travel / picture size, its absolute position is sent | finger travel in css px times (remote width / drawn width) as relative moves |
 | Direct tap / drag | position under the finger | not possible (the target's cursor position is unknown): touch acts as Touchpad and the toolbar says so |
 
@@ -223,23 +223,33 @@ changes only how this page lays out the picture (non-square pixels), in both vid
 
 - **Off**: as captured (square pixels).
 - **Manual**: 16:9, 16:10, 4:3 or 5:4.
-- **Auto**: measures where it can. About once a second (while the page is visible and the picture
-  plays) `lib/barsample.ts` copies the shown frame to a 160 px wide canvas and `lib/bars.ts` looks for
-  uniform black bars: left and right (pillarbox) or top and bottom (letterbox). It concludes only if
-  the bars are near-black along their whole length (lit pixels at most 1 % of a line), at least two
-  samples wide, symmetric within about 12 %, leave at least a quarter of the frame, the same in five
-  consecutive samples **while the picture inside changes**, and the picture is not all black (a
-  sleeping target changes nothing). An unsure sample restarts the count; the conclusion is dropped only
-  after ten samples without bars. A still picture therefore never concludes; a dark desktop with icons
-  or a taskbar at an edge is asymmetric and gives no conclusion. The picture inside the bars has the
-  source's aspect with square pixels; it is snapped to 16:9, 16:10, 4:3, 5:4, 3:2 or 21:9 when within
-  4 % and remembered (`unkvm.measuredAspect`, a plain number). A new capture size restarts the
-  detection. In a mode that shows bars the frame is displayed as captured (bars included, never
-  cropped); in a mode without bars the remembered source shape is applied. Until something has been
+- **Auto**: uses the black bars the device finds around the picture (`src/video/bars.rs`, the
+  `content` of the `pointer` message, the same detection the pointer is mapped through; see "Black
+  bars" below): the picture inside the bars has the source's aspect with square pixels; it is snapped
+  to 16:9, 16:10, 4:3, 5:4, 3:2 or 21:9 when within 4 % and remembered (`unkvm.measuredAspect`, a
+  plain number). Bars found on another capture size do not count. In a mode that shows bars the frame
+  is displayed as captured (bars included, never cropped); in a mode without bars the remembered
+  source shape is applied. Until something has been
   measured Auto assumes: when the device offers 16:9 modes and others and the mode in use is not 16:9
   (1360x768 counts as 16:9), the picture is shown 16:9, because such a dongle most likely stretches a
   16:9 source. The panel says which it is: "16:9 (assumed)", "16:10 (measured)", "as captured
   (source 16:10, measured)" or "as captured (nothing measured yet)".
+
+**Black bars** (Settings › Input, shown with the absolute pointer; `[hid] pointer_bars`, `PUT
+/api/hid/pointer` `{"bars": "auto" | "off"}`, for every viewer). A tablet or phone mirrored over HDMI
+fills only part of the capture frame (an iPad: x 175..1744 of 1920, bars left and right) and maps the
+absolute pointer onto its own screen, so a position over the whole frame is right only at the centre
+line and drifts toward the edges. With Auto the server maps every absolute position from the page
+(mouse, pen, touch Direct and Touchpad's cursor) through the picture inside the bars; a position on a
+bar goes to the nearest edge. Off: the whole frame is the target's screen. The line under the choice
+says what is found now ("Now: 1570×1080 inside black bars", "no black bars found"); it is runtime
+state, never saved. How the server finds them (`src/video/bars.rs`): while anyone streams, one frame
+every 2 s is decoded and its bars measured (the same detector as the MCP screenshot's, see
+[mcp.md](mcp.md#the-mouse)); new bars count after three agreeing samples during which the picture
+changed (a still dark terminal with black margins never counts), narrower ones at once, ones at most
+4 % of the frame wider are dark content next to a bar and keep the bars in force; black or unclear
+pictures change nothing, two samples without bars drop them, and a new frame size forgets them at once.
+An MCP screenshot is one more sample.
 
 **Not observed:** whether this dongle letterboxes or stretches a source whose shape differs from the
 capture mode in its 16:9 modes. If it always stretches, bars never appear, nothing is measured and
@@ -305,7 +315,7 @@ Sections (`SECTIONS` in `lib/settingspanel.ts`), stacked:
 | Section | Contents | Source |
 |---|---|---|
 | Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, and under Live figures the cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits, and under Live figures the received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate (`CaptureSection`); picture shape | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
-| Input | keyboard and mouse state (the K and M lights, in words when one is not green), Wake target, Reset HID with its confirmation, Pointer, touch mode, Keep awake; under Details what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys. Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct), Reset HID with its confirmation | control channel `hid`, `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake` |
+| Input | keyboard and mouse state (the K and M lights, in words when one is not green), Wake target, Reset HID with its confirmation, Pointer, touch mode, Keep awake; under Details what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys. Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, Black bars Auto / Off with what is found now, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct), Reset HID with its confirmation | control channel `hid`, `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake` |
 | Virtual media | what is in the drive and how (CD / Flash), the mode choice for Insert, Eject, the images with size and date, Insert, Delete with a confirmation, unfinished uploads, free space, Upload with a progress bar that resumes after a dropped connection (direct connections only). Hidden without `[media] isodir`; only the reason when unavailable (`views/MediaSection.svelte`, `lib/media.ts`, [virtual-media.md](virtual-media.md)) | `GET /api/media`, `POST /api/media/insert`, `POST /api/media/eject`, `HEAD`/`PUT`/`DELETE /api/media/images/{name}` |
 | AI access | MCP pairing requests (client, address, code; what to allow, for how long; Approve, Deny), the AI clients connected with what they may do and a Disconnect each, tokens held off (Allow again), the `claude mcp add` command, the recent tool calls. Only the "off" hint without `[mcp] enabled`. A request also shows on the main screen, and "AI connected (name)" while a client has access (`views/McpSection.svelte`, `views/McpNotice.svelte`, `lib/mcp.ts`, [mcp.md](mcp.md)) | `GET /api/mcp` (every 3 s while on), `POST /api/mcp/pairing/approve`, `POST /api/mcp/pairing/deny`, `POST /api/mcp/sessions/{id}/disconnect`, `POST /api/mcp/tokens/{name}/resume` |
 | Video processing | capture size and rate; active JPEG decoder, decode ms, why not hardware / why it fell back; video encoder, titled after the codec of the latest keyframe ("H.264 encoder", "VP8 encoder", else "Video encoder"; hardware device or software), H.264 level (H.264 only), encode ms (mean of the last 10 s), error and retry, failure count, note; JPEG decoder selector Auto / Software / Hardware; video encoder selector Auto / Hardware (H.264) / Software (VP8), a choice the device cannot make disabled with the reason below. When the encoder or decoder is not active the lines say why and the last figures are shown as old (below) | stats `capture.current`, `video.encoder_active`, `decoder_active`, `last_encode_age_ms`, `last_decode_age_ms`, `h264_viewers`, `mjpeg_viewers`, `video.jpeg_decoder`, `jpeg_decoder_note`, `jpeg_decoder_failed`, `jpeg_decode_ms`, `jpeg_decoder_choice`, `encoder`, `level_idc`, `encode_ms_avg`, `encoder_error`, `encoder_retry_in_ms`, `encoder_failures`, `encoder_note`, `codec`, `encoder_choice`; settings `jpeg_decoder`, `encoder`, `encoder_unavailable` |

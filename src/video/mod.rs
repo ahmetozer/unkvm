@@ -10,6 +10,7 @@
 // Public API consumed by later tasks (capture, transport); not all used yet.
 #![allow(dead_code, unused_imports)]
 
+pub mod bars;
 pub mod capture;
 mod encoder_select;
 pub mod h264;

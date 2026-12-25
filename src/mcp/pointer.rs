@@ -8,7 +8,8 @@
 //! over HDMI is a 4:3-ish picture with black bars left and right in a 1920x1080 frame. The
 //! absolute pointer spans the target's own screen, which is the picture inside the bars, so a
 //! screenshot pixel is mapped through that picture's rectangle. The bars are found on the
-//! screenshot itself (as the web page's `bars.ts` does on its samples).
+//! screenshot itself with the detector the web pointer uses ([`crate::video::bars`]); a
+//! session starts from what that detector last concluded.
 //!
 //! The sequences are built as plain lists of (wait, event) so the order and timing are
 //! testable, then played with [`play`].
@@ -16,14 +17,8 @@
 use crate::hid::{HidEvent, MouseButton};
 use std::time::Duration;
 
-/// A rectangle of the screenshot, pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Area {
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
-}
+use crate::video::bars::keep_narrower;
+pub use crate::video::bars::{Bars, Rect as Area};
 
 /// The last screenshot of a session: its size and the part the pointer reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,139 +98,6 @@ fn norm_to_wire(n: f64) -> i16 {
     (n * 65535.0 - 32768.0).round().clamp(-32768.0, 32767.0) as i16
 }
 
-/// What one picture shows about bars.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bars {
-    /// (Nearly) all black: a sleeping screen tells nothing.
-    Black,
-    /// No bars: the picture fills the frame.
-    None,
-    /// Something that is not clearly bars (dark edges on one side, uneven).
-    Unsure,
-    /// The picture inside the bars.
-    Found(Area),
-}
-
-/// A pixel at or below this luma is black (noisy JPEG black stays below it); as `bars.ts`.
-const BLACK: u8 = 20;
-/// Below this share of lit pixels the whole picture counts as black.
-const ALL_BLACK_SHARE: f64 = 0.002;
-/// A column or row is part of a bar when at most this share of its pixels is lit.
-const LINE_LIT_SHARE: f64 = 0.01;
-/// Least bar, as a share of the frame along the axis (`bars.ts`: 2 samples of 160).
-const MIN_BAR_SHARE: f64 = 0.01;
-/// The picture inside the bars is at least this share of the frame in each direction.
-const MIN_CONTENT: f64 = 0.25;
-
-/// How much brighter than the bars' own level a pixel may be and still be bar.
-const LEVEL_SLACK: u8 = 3;
-
-/// Leading and trailing runs of bar lines (at most `limit` lit pixels) of one axis.
-fn runs(lit: &[u32], limit: f64) -> (usize, usize) {
-    let a = lit.iter().take_while(|&&c| f64::from(c) <= limit).count();
-    let b = lit[a..]
-        .iter()
-        .rev()
-        .take_while(|&&c| f64::from(c) <= limit)
-        .count();
-    (a, b)
-}
-
-/// The bars of one axis as the start and length of the picture, from the lines' lit counts.
-///
-/// The bar is the smaller of the two sides on both: the source is centred, and dark content at
-/// its edge can only make one side look wider, so the sides need not be even. A side without
-/// a bar means no bars on this axis.
-fn axis(lit: &[u32], limit: f64) -> (u32, u32) {
-    let n = lit.len();
-    let min_bar = ((n as f64 * MIN_BAR_SHARE).round() as usize).max(2);
-    let (a, b) = runs(lit, limit);
-    let bar = a.min(b);
-    if bar < min_bar {
-        return (0, n as u32);
-    }
-    (bar as u32, (n - 2 * bar) as u32)
-}
-
-/// Pixels brighter than `t` per column and per row, and in all.
-fn lit_lines(luma: &[u8], stride: usize, w: usize, h: usize, t: u8) -> (Vec<u32>, Vec<u32>, u64) {
-    let mut col = vec![0u32; w];
-    let mut row = vec![0u32; h];
-    let mut lit = 0u64;
-    for (j, r) in row.iter_mut().enumerate() {
-        let line = &luma[j * stride..j * stride + w];
-        for (c, &p) in col.iter_mut().zip(line) {
-            if p > t {
-                *c += 1;
-                *r += 1;
-            }
-        }
-        lit += u64::from(*r);
-    }
-    (col, row, lit)
-}
-
-fn median(mut v: Vec<u8>) -> u8 {
-    let mid = v.len() / 2;
-    *v.select_nth_unstable(mid).1
-}
-
-/// Finds bars in a luma plane (`stride` bytes per row).
-pub fn find_bars(luma: &[u8], stride: usize, width: u32, height: u32) -> Bars {
-    let (w, h) = (width as usize, height as usize);
-    if w < 16 || h < 9 || stride < w || luma.len() < stride * (h - 1) + w {
-        return Bars::Unsure;
-    }
-    let (col, row, lit) = lit_lines(luma, stride, w, h, BLACK);
-    if lit as f64 <= ALL_BLACK_SHARE * (w * h) as f64 {
-        return Bars::Black;
-    }
-    // Bars first at their own level, taken from the frame's corners (bar in a letterbox, a
-    // pillarbox or both): a dark app next to a bar (iPadOS dark mode, #050505) is dark too, but
-    // brighter than the bars the source's output draws. Without bars found that way (noisy
-    // bars, or none), every dark line counts, as in the web page's bars.ts.
-    let px = |x: usize, y: usize| luma[y * stride + x];
-    let c = 8.min(w / 2).min(h / 2);
-    let mut corners = Vec::with_capacity(4 * c * c);
-    for (x0, y0) in [(0, 0), (w - c, 0), (0, h - c), (w - c, h - c)] {
-        for y in y0..y0 + c {
-            corners.extend((x0..x0 + c).map(|x| px(x, y)));
-        }
-    }
-    let level = median(corners).saturating_add(LEVEL_SLACK);
-    let (lx, ly) = (LINE_LIT_SHARE * h as f64, LINE_LIT_SHARE * w as f64);
-    let mut found = None;
-    if level < BLACK {
-        let (lc, lr, _) = lit_lines(luma, stride, w, h, level);
-        let (x, cw) = axis(&lc, lx);
-        let (y, ch) = axis(&lr, ly);
-        if x > 0 || y > 0 {
-            found = Some((x, cw, y, ch));
-        }
-    }
-    let (x, cw, y, ch) = found.unwrap_or_else(|| {
-        let (x, cw) = axis(&col, lx);
-        let (y, ch) = axis(&row, ly);
-        (x, cw, y, ch)
-    });
-    if x == 0 && y == 0 {
-        return Bars::None;
-    }
-    if f64::from(cw) < MIN_CONTENT * w as f64 || f64::from(ch) < MIN_CONTENT * h as f64 {
-        return Bars::Unsure;
-    }
-    Bars::Found(Area { x, y, w: cw, h: ch })
-}
-
-/// Finds bars in a JPEG screenshot. A picture that does not decode is [`Bars::Unsure`].
-pub fn find_bars_jpeg(jpeg: &[u8]) -> Bars {
-    let mut out = Vec::new();
-    match crate::video::jpeg::MjpegDecoder::new().decode_i420(jpeg, &mut out) {
-        Ok(d) => find_bars(&out, d.width as usize, d.width, d.height),
-        Err(_) => Bars::Unsure,
-    }
-}
-
 /// A pixel brighter than this is not black (limited-range black is 16, a dark app's about 5).
 const LIT_LUMA: u8 = 40;
 /// This share of such pixels is a picture: a sleeping screen has none but noise.
@@ -253,21 +115,6 @@ pub fn lit_jpeg(jpeg: &[u8]) -> bool {
 fn lit(luma: &[u8]) -> bool {
     let n = luma.iter().filter(|&&y| y > LIT_LUMA).count();
     n > 0 && n as f64 >= LIT_SHARE * luma.len() as f64
-}
-
-/// A bar found wider than the previous one by at most this share of the frame is dark content
-/// next to the bar, not a new bar: the previous (narrower) one stays. More is a new source shape
-/// (a tablet turned to portrait).
-const BAR_GROWTH: f64 = 0.04;
-
-/// One axis of [`next_screen`]: the new bar, or the previous one when the new is only a little
-/// wider. `(start, length)` of the picture.
-fn keep_narrower(new: (u32, u32), prev: (u32, u32), n: u32) -> (u32, u32) {
-    if new.0 > prev.0 && f64::from(new.0 - prev.0) <= BAR_GROWTH * f64::from(n) {
-        prev
-    } else {
-        new
-    }
 }
 
 /// The screen of a new screenshot of `width` x `height` given what it shows and the previous
@@ -497,6 +344,7 @@ pub async fn play(ctrl: &crate::control::Control, plan: &[Step]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::video::bars::{find_bars, find_bars_jpeg};
 
     fn plane(w: u32, h: u32, area: Area, lit: u8) -> Vec<u8> {
         let mut v = vec![0u8; (w * h) as usize];

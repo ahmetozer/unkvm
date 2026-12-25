@@ -35,6 +35,11 @@ First public version.
   `settings_set` (video, pointer and keep-awake settings, never written to the config file);
   keep-awake does not start while a
   mouse button is held.
+- `[hid] pointer_bars` (Settings › Input › Black bars, default Auto): the server finds black bars
+  around the picture (an iPad mirrored over HDMI) and maps the page's absolute pointer through
+  the picture inside them, so the target's cursor lands under the user's across the whole width;
+  the same detector serves the MCP mouse tools and the page's picture shape, which no longer
+  samples the picture in the browser.
 - `[hid.otg] relative_buttons`: the absolute pointer's buttons and wheel go out on the relative
   pointer, for iPadOS, which moves its pointer from an absolute pointer but ignores its buttons.
 - Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.

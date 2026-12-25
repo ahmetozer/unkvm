@@ -10,6 +10,11 @@
 //! of the picture (0..1) are mapped into the area here, on the server, so every viewer and every
 //! kind of client (mouse, touch, wake) agrees. When the host maps absolute to a display that is
 //! not the captured one, no area helps: the relative pointer is the answer (`mode`).
+//!
+//! Before that, a picture with black bars around it (a tablet mirrored into a wider capture
+//! mode) is mapped through the picture inside the bars (`bars = "auto"`, found on the server by
+//! [`crate::video::bars`]): the target's absolute range spans its own screen, which is only
+//! that part of the frame. A position on the bars goes to the nearest edge.
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +35,26 @@ impl PointerMode {
             Self::Default => "default",
             Self::Absolute => "absolute",
             Self::Relative => "relative",
+        }
+    }
+}
+
+/// Whether the pointer is mapped through the picture inside black bars (`[hid] pointer_bars`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarsMode {
+    /// Through the bars found on the picture, when there are any.
+    #[default]
+    Auto,
+    /// The whole frame is the target's screen.
+    Off,
+}
+
+impl BarsMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
         }
     }
 }
@@ -115,14 +140,49 @@ fn map_axis(v: i16, start: u16, len: u16, pixels: u32) -> i16 {
     (u * 65535.0 - 32768.0).round().clamp(-32768.0, 32767.0) as i16
 }
 
-/// The pointer settings in effect.
+/// One axis of [`PointerSettings::through_content`]: the frame position `v` (wire units over
+/// `total` pixels) as a position of the picture `start..start + len`, pinned to its edges.
+fn content_axis(v: i16, start: u32, len: u32, total: u32) -> i16 {
+    if total == 0 || len == 0 || (start == 0 && len >= total) {
+        return v;
+    }
+    let p = (f64::from(v) + 32768.0) / 65535.0 * f64::from(total);
+    let t = ((p - f64::from(start)) / f64::from(len)).clamp(0.0, 1.0);
+    (t * 65535.0 - 32768.0).round().clamp(-32768.0, 32767.0) as i16
+}
+
+/// The pointer settings in effect, and the bars found on the picture now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PointerSettings {
     pub mode: PointerMode,
     pub area: Area,
+    pub bars: BarsMode,
+    /// The picture inside the black bars, as found now ([`crate::video::bars::Tracker`]); not
+    /// a setting, never saved. `None`: no bars (or not looked yet).
+    pub content: Option<crate::video::bars::Content>,
 }
 
 impl PointerSettings {
+    /// The picture inside the bars, when the pointer is mapped through it on a frame of this
+    /// size (`bars = "auto"`, bars found on a frame of the same size).
+    pub fn content_for(&self, frame: (u32, u32)) -> Option<crate::video::bars::Rect> {
+        self.content
+            .filter(|c| self.bars == BarsMode::Auto && (c.width, c.height) == frame)
+            .map(|c| c.area)
+    }
+
+    /// A wire position of the frame as a position of the picture inside the bars (unchanged
+    /// without bars).
+    pub fn through_content(&self, x: i16, y: i16, frame: (u32, u32)) -> (i16, i16) {
+        match self.content_for(frame) {
+            Some(a) => (
+                content_axis(x, a.x, a.w, frame.0),
+                content_axis(y, a.y, a.h, frame.1),
+            ),
+            None => (x, y),
+        }
+    }
+
     /// The page drives the absolute pointer: the chosen mode when the backend takes both kinds
     /// of pointer message, else the backend's own.
     pub fn absolute(&self, backend_absolute: bool, switchable: bool) -> bool {
@@ -285,7 +345,7 @@ mod tests {
     fn mode_applies_only_to_a_switchable_backend() {
         let s = |mode| PointerSettings {
             mode,
-            area: Area::FULL,
+            ..Default::default()
         };
         assert!(s(PointerMode::Absolute).absolute(false, true));
         assert!(!s(PointerMode::Relative).absolute(true, true));
@@ -297,5 +357,36 @@ mod tests {
         let v = s(PointerMode::Relative).view(&st);
         assert!(!v.mouse_absolute);
         assert_eq!(v.mouse_output, Some(super::super::MouseOutput::UsbRel));
+    }
+
+    #[test]
+    fn through_the_picture_inside_the_bars() {
+        use crate::video::bars::{Content, Rect};
+        let mut s = PointerSettings {
+            content: Some(Content {
+                width: 1920,
+                height: 1080,
+                area: Rect {
+                    x: 177,
+                    y: 0,
+                    w: 1568,
+                    h: 1080,
+                },
+            }),
+            ..Default::default()
+        };
+        let f = (1920, 1080);
+        // The pixel 1305 of the frame lands on 1305 of the picture, not near the centre's scale.
+        let (x, y) = s.through_content(wire((1305.0 + 0.5) / 1920.0), wire(0.5), f);
+        let landed = 177.0 + (f64::from(x) + 32768.0) / 65535.0 * 1568.0;
+        assert!((landed - 1305.5).abs() < 0.1, "{landed}");
+        assert!(y.abs() <= 1);
+        // The bars pin to the edges.
+        assert_eq!(s.through_content(wire(0.02), 0, f).0, -32768);
+        assert_eq!(s.through_content(wire(0.98), 0, f).0, 32767);
+        // Another frame size, or Off: unchanged.
+        assert_eq!(s.through_content(1234, 5, (1280, 720)), (1234, 5));
+        s.bars = BarsMode::Off;
+        assert_eq!(s.through_content(1234, 5, f), (1234, 5));
     }
 }

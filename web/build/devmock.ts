@@ -60,7 +60,15 @@ const touch = (key: string, saved: unknown, running: unknown) => {
 };
 const unsavedJson = () => ({ unsaved: [...unsaved].map(([key, v]) => ({ key, ...v })), read_only: false });
 
-let pointer = { mode: 'default' as string, area: [0, 0, 100, 100] as number[], switchable: true, absolute: true };
+let pointer = {
+  mode: 'default' as string,
+  area: [0, 0, 100, 100] as number[],
+  switchable: true,
+  absolute: true,
+  bars: 'auto' as string,
+  // A mirrored iPad: the picture inside black bars of the 1920x1080 frame.
+  content: { width: 1920, height: 1080, x: 175, y: 0, w: 1570, h: 1080 } as object | null,
+};
 let keepAwake = { mode: 'on_stream' as string, idle_secs: 120, radius: 3, period_ms: 2000, interval_ms: 100 };
 
 const remote = { enabled: true, resume_days: 14, port_mapping: 'auto', stun: 'auto' };
@@ -414,6 +422,10 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (Array.isArray(p.area) && p.area.length === 4) {
       touch('hid.pointer_area', pointer.area, p.area);
       pointer = { ...pointer, area: p.area.map(Number) };
+    }
+    if (p.bars === 'auto' || p.bars === 'off') {
+      if (p.bars !== pointer.bars) touch('hid.pointer_bars', pointer.bars, p.bars);
+      pointer = { ...pointer, bars: p.bars };
     }
     broadcast({ type: 'pointer', ...pointer });
     return send(res, 200, pointer);

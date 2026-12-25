@@ -108,11 +108,13 @@ pub(super) fn geometry(inner: &Inner) -> Geometry {
         (1920, 1080)
     };
     let frac = |l: u16| f64::from(l) / f64::from(crate::hid::pointer::AREA_FULL);
+    // A pixel of the target's display: of the picture inside black bars when there are any.
+    let (dw, dh) = p.content_for((w, ht)).map_or((w, ht), |a| (a.w, a.h));
     Geometry {
         absolute: p.absolute(h.mouse_absolute, h.mouse_switchable),
         abs_per_px: [
-            65535.0 * frac(p.area.w) / f64::from(w),
-            65535.0 * frac(p.area.h) / f64::from(ht),
+            65535.0 * frac(p.area.w) / f64::from(dw.max(1)),
+            65535.0 * frac(p.area.h) / f64::from(dh.max(1)),
         ],
         centre: p.area.map(0, 0, (w, ht)),
     }

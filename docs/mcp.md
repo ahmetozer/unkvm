@@ -100,13 +100,19 @@ picture inside them. The screenshot's text then says where the picture is (`x 17
 
 - Lines at the bars' own level (the frame's corners, plus 3) are bar first: a dark app next to
   a bar (iPadOS dark mode, #050505) is dark, but brighter than the black the source's output
-  draws. When nothing is found that way (noisy bars, or none), every near-black line counts,
-  as in the web page's picture-shape measurement.
+  draws. When nothing is found that way (noisy bars, or none), every near-black line counts.
 - The bar is the narrower side on both sides (the source is centred; dark content can only
   make one side look wider), and a side without a bar means no bars on that axis.
 - A black or unclear screenshot of the same size keeps the bars found before, and bars that
   grew by at most 4 % of the frame keep the narrower ones before them (the narrowest seen is
   the real one). A bigger change is a new shape (a tablet turned to portrait).
+
+The detector is the server's one (`src/video/bars.rs`), which also maps the web page's pointer
+([web-ui.md](web-ui.md), "Black bars"): each screenshot is one more sample for it, and a session
+without a screenshot of its own yet starts from the bars it has concluded. The session still
+takes the bars of its own screenshot at once (the AI clicks on what it just saw). The mouse
+tools' positions are already mapped through the bars, so the server applies only `[hid]
+pointer_area` to them, not `[hid] pointer_bars`.
 
 Without bars the whole image is the pointer's range, as before. When dark edges of the
 target's own screen are taken for bars (a full-screen video with its own black bars),

@@ -93,6 +93,8 @@ struct Inner {
     /// Pointer mode and absolute area, shared by every client (`/api/hid/pointer`).
     pointer: watch::Sender<crate::hid::PointerSettings>,
     pointer_store: pointer::Store,
+    /// Black bars around the picture, from its samples; the conclusion is `pointer.content`.
+    bars: std::sync::Mutex<crate::video::bars::Tracker>,
     /// Keep-awake (`/api/hid/keep_awake`): this device's engine, or the one that forwards to
     /// the USB helper.
     keep_awake: Arc<crate::hid::keep_awake::KeepAwake>,
@@ -149,8 +151,24 @@ impl ResetGate {
 }
 
 impl Inner {
-    /// A position of the picture, mapped into the pointer area.
+    /// A position of the picture (the page's), through the picture inside black bars when
+    /// there are any, then into the pointer area.
     fn map_abs(&self, x: i16, y: i16) -> (i16, i16) {
+        let p = *self.pointer.borrow();
+        let frame = {
+            let v = self.video.borrow();
+            (v.width, v.height)
+        };
+        let (x, y) = p.through_content(x, y, frame);
+        if p.area.is_full() {
+            return (x, y);
+        }
+        p.area.map(x, y, frame)
+    }
+
+    /// A position of the target's display (already through the bars, as the MCP tools map
+    /// their own), into the pointer area.
+    fn map_area(&self, x: i16, y: i16) -> (i16, i16) {
         let area = self.pointer.borrow().area;
         if area.is_full() {
             return (x, y);
@@ -185,6 +203,7 @@ impl Control {
             helper: watch::channel(None).0,
             pointer: watch::channel(Default::default()).0,
             pointer_store: Default::default(),
+            bars: Default::default(),
             keep_awake,
             keep_awake_store: Default::default(),
         }))
@@ -236,6 +255,36 @@ impl Control {
     /// The pointer settings in effect.
     pub fn pointer(&self) -> crate::hid::PointerSettings {
         *self.0.pointer.borrow()
+    }
+
+    /// A look at the picture ([`crate::video::bars::watch`], an MCP screenshot): the bars in
+    /// force follow it, and every viewer hears of a change (`pointer` message). In memory only.
+    pub fn observe_bars(&self, s: crate::video::bars::Sample) {
+        let now = self
+            .0
+            .bars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(s);
+        self.0.pointer.send_if_modified(|p| {
+            if p.content == now {
+                return false;
+            }
+            match now {
+                Some(c) => tracing::info!(
+                    "video: picture {}x{} at {},{} inside black bars of {}x{}",
+                    c.area.w,
+                    c.area.h,
+                    c.area.x,
+                    c.area.y,
+                    c.width,
+                    c.height
+                ),
+                None => tracing::info!("video: no black bars around the picture"),
+            }
+            p.content = now;
+            true
+        });
     }
 
     /// The HID backend input goes to.
@@ -808,11 +857,12 @@ impl Control {
     }
 
     /// An input event from outside a control socket (the MCP tools): an absolute position is
-    /// a position of the picture, mapped into the pointer area as the page's are.
+    /// a position of the target's display (the caller maps through black bars itself), mapped
+    /// into the pointer area as the page's are.
     pub fn inject(&self, mut ev: HidEvent) {
         let inner = &*self.0;
         if let HidEvent::MouseAbs { x, y } = ev {
-            let (x, y) = inner.map_abs(x, y);
+            let (x, y) = inner.map_area(x, y);
             ev = HidEvent::MouseAbs { x, y };
             *inner.last_abs.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
         }

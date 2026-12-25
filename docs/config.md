@@ -19,6 +19,7 @@ keys are ignored.
 | `power_detect_pin`, `power_detect_pull_down` | -1, false | GPIO that reads high while the target side of the MCU is powered |
 | `pointer` | `"default"` | which pointer the page drives: `"default"` (the backend's: `otg.relative_mouse`, or what the MCU reports), `"absolute"` or `"relative"`; the last two only with a backend that has both (the USB gadget, also through a helper). Set at run time in Settings › Input (`PUT /api/hid/pointer`); Save in the panel writes it here |
 | `pointer_area` | `[0, 0, 100, 100]` | the part of the target's absolute pointer range the captured display covers, `[x, y, width, height]` in percent (hundredths kept; at least 1 a side). For a target whose absolute range spans several displays, e.g. `[50, 0, 50, 100]`: the captured display is the right one of two equal displays side by side. Applied on the primary to every absolute move (mouse, touch, wake); the first and last pixel of the captured display stay on it. A bad value refuses the start. Settings › Input › Captured display |
+| `pointer_bars` | `"auto"` | `"auto"`: when the picture has black bars around it (a tablet or phone mirrored over HDMI into a wider capture mode), every absolute move from the page (mouse, touch, wake) is mapped through the picture inside them, found on the server while someone streams; a position on a bar goes to the nearest edge. `"off"`: the whole frame is the target's screen. Applied before `pointer_area`. Settings › Input › Black bars |
 
 ## `[hid.keep_awake]`
 

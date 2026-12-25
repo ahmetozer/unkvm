@@ -4,11 +4,13 @@
 -->
 <script lang="ts">
   // Settings > Input > Pointer: absolute or relative pointer, the relative pointer's lock, and the
-  // part of the target's absolute range the captured display covers (several displays). Kept on
-  // the device for every viewer (lib/pointer.ts); the lock is this browser's.
+  // part of the target's absolute range the captured display covers (several displays), and whether
+  // the pointer goes through the picture inside black bars (a mirrored tablet). Kept on the device for
+  // every viewer (lib/pointer.ts); the lock is this browser's.
   import type { ControlState } from '../lib/control';
   import type { InputController } from '../lib/input';
-  import { FULL, PRESETS, areaFromPixels, areaProblem, presetOf, putPointer, round2, type Area, type PointerMode } from '../lib/pointer';
+  import { FULL, PRESETS, areaFromPixels, areaProblem, presetOf, putPointer, round2, type Area, type BarsMode, type PointerMode } from '../lib/pointer';
+  import { barsOn, barsText } from '../lib/bars';
   import HelpTip from './HelpTip.svelte';
   import Fold from './Fold.svelte';
 
@@ -17,6 +19,8 @@
   const info = $derived(control.pointer ?? null);
   const area = $derived<Area>(info?.area ?? FULL);
   const preset = $derived(presetOf(area));
+  const v = $derived(control.video);
+  const bars = $derived(barsOn(info?.content, v && v.width > 0 ? { width: v.width, height: v.height } : null));
   // svelte-ignore state_referenced_locally
   const lock = input?.pointerLock;
 
@@ -28,7 +32,7 @@
   const draftProblem = $derived(areaProblem(draft));
   const fromPx = $derived(areaFromPixels({ w: px.dw, h: px.dh }, { x: px.x, y: px.y, w: px.w, h: px.h }));
 
-  async function save(patch: { mode?: PointerMode; area?: Area }) {
+  async function save(patch: { mode?: PointerMode; area?: Area; bars?: BarsMode }) {
     busy = true;
     error = '';
     const r = await putPointer(patch);
@@ -77,6 +81,25 @@
       then follows exactly. Off: your pointer stays visible and its moves are sent as they happen, so at the picture's
       edges the two pointers can drift apart (move out and back in to line them up). This browser remembers it.
     </HelpTip>
+  {/if}
+
+  {#if info?.bars && info.absolute}
+    <HelpTip label="Black bars">
+      {#snippet head()}<span>Black bars</span>{/snippet}
+      {#snippet value()}
+        <span class="chips" role="radiogroup" aria-label="Black bars">
+          {#each [['auto', 'Auto'], ['off', 'Off']] as [m, name] (m)}
+            <button class="chip" role="radio" aria-checked={info.bars === m} class:sel={info.bars === m}
+              disabled={busy} onclick={() => save({ bars: m as BarsMode })} data-testid="pointer-bars-{m}">{name}</button>
+          {/each}
+        </span>
+      {/snippet}
+      A tablet or phone mirrored over HDMI fills only part of the captured frame, with black bars beside or above
+      it, and takes the absolute pointer over its own screen. Auto: the device finds the bars and puts the pointer
+      through the picture inside them, so it lands under yours across the whole width. Off: the whole frame is the
+      target's screen (if dark edges of the target's own picture are ever taken for bars).
+    </HelpTip>
+    <p class="why" data-testid="pointer-bars-now">Now: {barsText(bars)}{bars && info.bars === 'off' ? ' (not used)' : ''}</p>
   {/if}
 
   <HelpTip label="Captured display">

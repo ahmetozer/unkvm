@@ -427,6 +427,11 @@ pub struct HidConfig {
     /// displays whose absolute range spans them all, e.g. `[50, 0, 50, 100]` when the captured
     /// display is the right one of two equal displays side by side.
     pub pointer_area: [f64; 4],
+    /// `"auto"`: when the picture has black bars around it (a tablet mirrored into a wider
+    /// capture mode), the pointer is mapped through the picture inside them, found on the
+    /// server; `"off"`: the whole frame is the target's screen. Changed at run time in Settings
+    /// > Input (`PUT /api/hid/pointer`).
+    pub pointer_bars: pointer::BarsMode,
     /// Keep-awake (`[hid.keep_awake]`): a tiny pointer circle while nobody gives input, so the
     /// target never sleeps. Changed at run time in Settings > Input (`PUT /api/hid/keep_awake`).
     pub keep_awake: keep_awake::Settings,
@@ -459,6 +464,7 @@ impl Default for HidConfig {
             power_detect_pull_down: false,
             pointer: Default::default(),
             pointer_area: [0.0, 0.0, 100.0, 100.0],
+            pointer_bars: Default::default(),
             keep_awake: Default::default(),
             otg: OtgConfig::default(),
             spi: Default::default(),
