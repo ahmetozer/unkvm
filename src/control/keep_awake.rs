@@ -3,8 +3,8 @@
 
 //! `GET`/`PUT /api/hid/keep_awake`: the keep-awake settings ([`crate::hid::keep_awake`]) and what
 //! it does now. Applied at once (to this device's engine, or forwarded to the USB helper) and
-//! published to every control socket (`keep_awake` message), then saved into the config file
-//! (`[hid.keep_awake]`) unless its filesystem is read-only, like the pointer settings.
+//! published to every control socket (`keep_awake` message). Kept in memory; Save in the web
+//! page writes them into the config file (`[hid.keep_awake]`), like the pointer settings.
 
 use super::{Control, Inner};
 use crate::hid::keep_awake::{Geometry, Mode, Settings, Status};
@@ -68,7 +68,7 @@ impl Control {
         info(&self.0)
     }
 
-    /// `PUT /api/hid/keep_awake` (and the MCP tool): apply and save. The answer has `saved`.
+    /// `PUT /api/hid/keep_awake` (and the MCP tool): apply in memory.
     pub async fn set_keep_awake(&self, p: Patch) -> Result<Value, String> {
         apply(&self.0, p).await
     }
@@ -93,42 +93,7 @@ async fn apply(inner: &Inner, p: Patch) -> Result<Value, String> {
         new.period_ms,
         new.interval_ms
     );
-    let cp = store.config_path.clone();
-    let ro = store.read_only.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        crate::state::save_keys(cp.as_deref(), &*ro, |doc| {
-            use toml_edit::value;
-            let set = |doc: &mut toml_edit::DocumentMut, k: &str, v: toml_edit::Item| {
-                crate::config::set_sub_key(doc, "hid", "keep_awake", k, v)
-            };
-            set(doc, "mode", value(new.mode.name()));
-            set(doc, "idle_secs", value(i64::from(new.idle_secs)));
-            set(doc, "radius", value(i64::from(new.radius)));
-            set(doc, "period_ms", value(i64::from(new.period_ms)));
-            set(doc, "interval_ms", value(i64::from(new.interval_ms)));
-        })
-    })
-    .await
-    .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
-    let failed = matches!(saved, crate::state::Saved::Failed(_));
-    if crate::state::first_failure(&store.save_warned, !failed) {
-        if let crate::state::Saved::Failed(why) = &saved {
-            tracing::warn!("hid: keep-awake settings are applied but could not be saved ({why})");
-        }
-    }
-    let mut r = serde_json::to_value(info(inner)).expect("serializes");
-    match &saved {
-        crate::state::Saved::Config => r["saved"] = json!(true),
-        crate::state::Saved::ReadOnly => {
-            r["saved"] = json!(false);
-            r["read_only"] = json!(true);
-        }
-        crate::state::Saved::Failed(why) => {
-            r["saved"] = json!(false);
-            r["save_error"] = json!(why);
-        }
-    }
-    Ok(r)
+    Ok(serde_json::to_value(info(inner)).expect("serializes"))
 }
 
 /// How the pointer is driven now, for the engine: the pointer mode in use, the absolute units

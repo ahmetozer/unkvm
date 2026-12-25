@@ -44,7 +44,7 @@ describe('keep-awake', () => {
       return new Response(JSON.stringify({ ...info(), saved: true }), { status: 200 });
     }) as unknown as typeof fetch;
     const r = await putKeepAwake({ mode: 'always' }, ok);
-    expect(r).toMatchObject({ ok: true, saved: true });
+    expect(r).toMatchObject({ ok: true });
     expect(JSON.parse(body)).toEqual({ mode: 'always' });
     const bad = (async () => new Response(JSON.stringify({ error: 'radius must be 1 to 50 pixels' }), { status: 400 })) as unknown as typeof fetch;
     expect(await putKeepAwake({ radius: 99 }, bad)).toEqual({ ok: false, error: 'radius must be 1 to 50 pixels' });

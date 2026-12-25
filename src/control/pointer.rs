@@ -14,26 +14,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
-/// Where the settings are saved.
+/// One request at a time changes the settings (`src/web/save.rs` writes them to the config file).
+#[derive(Default)]
 pub(super) struct Store {
-    pub config_path: Option<PathBuf>,
-    pub read_only: crate::state::ReadOnlyCheck,
-    /// One request at a time: memory and file stay in the same order.
     pub put: tokio::sync::Mutex<()>,
-    pub save_warned: std::sync::atomic::AtomicBool,
-}
-
-impl Default for Store {
-    fn default() -> Self {
-        Self {
-            config_path: None,
-            read_only: std::sync::Arc::new(|_: &std::path::Path| false),
-            put: Default::default(),
-            save_warned: Default::default(),
-        }
-    }
 }
 
 /// The `pointer` message and the GET answer.
@@ -96,13 +81,17 @@ pub(super) async fn put_pointer(
 }
 
 impl Control {
+    /// The pointer settings in force.
+    pub fn pointer_settings(&self) -> PointerSettings {
+        *self.0.pointer.borrow()
+    }
+
     /// The pointer settings and what they give now, as `GET /api/hid/pointer` answers.
     pub fn pointer_info(&self) -> Value {
         describe(&self.0)
     }
 
-    /// `PUT /api/hid/pointer` (and the MCP tool): apply, tell every viewer and save. The answer
-    /// has `saved`.
+    /// `PUT /api/hid/pointer` (and the MCP tool): apply in memory and tell every viewer.
     pub async fn set_pointer(&self, patch: Patch) -> Result<Value, String> {
         apply(&self.0, patch).await
     }
@@ -135,38 +124,5 @@ async fn apply(inner: &Inner, patch: Patch) -> Result<Value, String> {
         new.mode.name(),
         new.area.percent()
     );
-    let cp = store.config_path.clone();
-    let ro = store.read_only.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        crate::state::save_keys(cp.as_deref(), &*ro, |doc| {
-            use toml_edit::{value, Array};
-            crate::config::set_key(doc, "hid", "pointer", value(new.mode.name()));
-            let mut a = Array::new();
-            for v in new.area.percent() {
-                a.push(v);
-            }
-            crate::config::set_key(doc, "hid", "pointer_area", value(a));
-        })
-    })
-    .await
-    .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
-    let failed = matches!(saved, crate::state::Saved::Failed(_));
-    if crate::state::first_failure(&store.save_warned, !failed) {
-        if let crate::state::Saved::Failed(why) = &saved {
-            tracing::warn!("hid: pointer settings are applied but could not be saved ({why})");
-        }
-    }
-    let mut r = describe(inner);
-    match &saved {
-        crate::state::Saved::Config => r["saved"] = json!(true),
-        crate::state::Saved::ReadOnly => {
-            r["saved"] = json!(false);
-            r["read_only"] = json!(true);
-        }
-        crate::state::Saved::Failed(why) => {
-            r["saved"] = json!(false);
-            r["save_error"] = json!(why);
-        }
-    }
-    Ok(r)
+    Ok(describe(inner))
 }

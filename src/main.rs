@@ -601,11 +601,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.hid.keep_awake
     };
     let ctrl = control::Control::new(hid.clone(), cfg.control.clone())
-        .with_pointer(
-            pointer,
-            Some(config_path.clone()),
-            std::sync::Arc::new(state::fs_readonly),
-        )
+        .with_pointer(pointer)
         .with_keep_awake(keep_awake, forward);
     if forward {
         if let Some(l) = &link {
@@ -737,6 +733,7 @@ async fn main() -> anyhow::Result<()> {
         ),
     };
     let mut state = web::AppState::start(&cfg, &ctrl, Some(mic))?;
+    state.helper = helper;
     // The drive is the helper's: `/api/media` goes over the link.
     state.media_forward = link.as_ref().filter(|_| media_remote).map(|l| l.media());
     state.link = link;

@@ -288,7 +288,8 @@ pub const TOOLS: &[Tool] = &[
         scope: Some(Scope::Control),
         title: "Change the KVM's settings",
         description: "Change settings as the web page does: give only what should change. They \
-            are saved on the device and stay after this session. capture must be one of \
+            apply at once and are kept in memory until unkvm restarts (not written to its \
+            config file). capture must be one of \
             settings_get's video.capture.modes. pointer.mode relative refuses x, y in the \
             mouse tools. keep_awake.mode always stops the target sleeping: after idle_secs \
             without input the pointer circles and returns, with no click or key.",
@@ -816,6 +817,10 @@ async fn settings_set(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
             .await
             .map_err(|e| format!("keep_awake: {e}{}", applied(&done)))?;
         done.insert("keep_awake".into(), v);
+    }
+    // Nothing here writes the config file.
+    for v in done.values_mut() {
+        v["persisted"] = json!(false);
     }
     Ok(Outcome::text(
         serde_json::to_string_pretty(&done).unwrap_or_default(),

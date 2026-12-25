@@ -44,7 +44,7 @@
     <dt>Config storage</dt>
     <dd data-testid="about-storage">
       {#if server.configReadOnly === true}read-only: settings last until restart
-      {:else if server.configReadOnly === false}writable: settings are saved
+      {:else if server.configReadOnly === false}writable: Save keeps settings
       {:else}unknown{/if}
     </dd>
     <dt>Control link</dt>

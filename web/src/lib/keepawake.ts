@@ -82,7 +82,7 @@ export function indicatorShown(k: KeepAwakeInfo | null | undefined): boolean {
   return !!k && k.mode !== 'off' && k.status.active;
 }
 
-export interface PutResult { ok: boolean; info?: KeepAwakeInfo; saved?: boolean; error?: string }
+export interface PutResult { ok: boolean; info?: KeepAwakeInfo; error?: string }
 
 export async function putKeepAwake(
   patch: Partial<KeepAwakeSettings>,
@@ -95,9 +95,9 @@ export async function putKeepAwake(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    const v = (await r.json().catch(() => ({}))) as KeepAwakeInfo & { saved?: boolean; error?: string };
+    const v = (await r.json().catch(() => ({}))) as KeepAwakeInfo & { error?: string };
     if (!r.ok) return { ok: false, error: v.error ?? `HTTP ${r.status}` };
-    return { ok: true, info: v, saved: v.saved };
+    return { ok: true, info: v };
   } catch {
     return { ok: false, error: 'The device did not answer.' };
   }

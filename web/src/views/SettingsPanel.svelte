@@ -22,6 +22,7 @@
     type JpegChoice,
   } from '../lib/processing';
   import { closeOpenHelp } from '../lib/helptip';
+  import { loadUnsaved, saveSettings, unsavedText, type Unsaved } from '../lib/save';
   import { applyChange, FOCUSABLE, panelKey, sectionTitle, tabTarget, type SectionId } from '../lib/settingspanel';
   import type { InputController } from '../lib/input';
   import type { ControlState } from '../lib/control';
@@ -161,6 +162,21 @@
     if (remoteSwitch.current.settings?.enabled) natStatus = await fetchNat(request);
   }
   let error = $state('');
+  let unsaved = $state<Unsaved | null>(null);
+  let saving = $state(false);
+  async function pollUnsaved() {
+    unsaved = (await loadUnsaved()) ?? unsaved;
+  }
+  async function save() {
+    saving = true;
+    error = '';
+    try {
+      unsaved = (await saveSettings()) ?? unsaved;
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    saving = false;
+  }
   let decoderBusy = $state(false);
   let encoderBusy = $state(false);
   let dialog = $state<HTMLElement>();
@@ -192,6 +208,7 @@
       settings = r.settings;
       note = r.note;
       poll();
+      void pollUnsaved();
     } catch (e) {
       error = (e as Error).message;
     }
@@ -253,11 +270,14 @@
     getSettings().then((s) => (settings = s)).catch((e) => (error = (e as Error).message));
     poll();
     const t = setInterval(poll, 1000);
+    void pollUnsaved();
+    const tu = setInterval(() => void pollUnsaved(), 2000);
     void pollRemote();
     const tr = setInterval(() => void pollRemote(), 5000);
     return () => {
       clearInterval(t);
       clearInterval(tr);
+      clearInterval(tu);
       clearInterval(mediaTimer);
       window.removeEventListener('keydown', onKey, true);
       html.style.overflow = was;
@@ -338,6 +358,12 @@
       <AboutSection {server} {link} {stats} {control} mjpeg={mode.active === 'mjpeg'} mjpegTransport={mjpegStats.transport} bind:statsOn {signOut} />
     </section>
   </div>
+  {#if unsaved}
+    <footer>
+      <p role="status" data-testid="settings-unsaved">{unsavedText(unsaved)}</p>
+      <button class="save" disabled={saving || unsaved.readOnly || !unsaved.keys.length} onclick={save} data-testid="settings-save">Save</button>
+    </footer>
+  {/if}
 </div>
 
 <style>
@@ -371,6 +397,27 @@
     border-bottom: 1px solid var(--line);
     background: var(--panel);
   }
+  footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px calc(16px + var(--sar)) calc(8px + var(--sab)) calc(16px + var(--sal));
+    border-top: 1px solid var(--line);
+  }
+  footer p { margin: 0; min-width: 0; color: var(--muted); font-size: 0.8rem; }
+  .save {
+    flex: none;
+    min-height: 44px;
+    padding: 0 20px;
+    background: var(--panel-2);
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .save:disabled { opacity: 0.5; cursor: default; border-color: var(--line); color: var(--muted); }
   h2 { margin: 0; font-size: 1.15rem; font-weight: 600; }
   .close {
     flex: none;

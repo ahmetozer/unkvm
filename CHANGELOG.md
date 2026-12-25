@@ -32,12 +32,15 @@ First public version.
   persistent token (`unkvm mcp-token add`) or a one-time pairing code approved in the web UI,
   also through remote access; connected clients, a disconnect and the recent tool calls in the web UI.
 - MCP tools `wake_target` (wake the screen and wait for a picture), `settings_get` and
-  `settings_set` (video, pointer and keep-awake settings); keep-awake does not start while a
+  `settings_set` (video, pointer and keep-awake settings, never written to the config file);
+  keep-awake does not start while a
   mouse button is held.
 - `[hid.otg] relative_buttons`: the absolute pointer's buttons and wheel go out on the relative
   pointer, for iPadOS, which moves its pointer from an absolute pointer but ignores its buttons.
 - Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.
 - Web UI embedded in the binary: first-run password setup, login, settings panel, installable app.
+- Settings changed at run time (web UI or MCP) stay in memory; the panel lists what differs
+  from the config file and its Save button writes it there.
 - HTTPS with a generated certificate or a local CA (`unkvm tls`).
 - `unkvm install` (systemd or OpenRC), `doctor`, `config`, `passwd`, `video-formats`, `hid-probe`,
   `video-dump`, `licenses`.

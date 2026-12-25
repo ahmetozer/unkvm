@@ -18,24 +18,20 @@
   const line = $derived(statusText(info));
 
   let busy = $state(false);
-  let note = $state('');
   let error = $state('');
 
   async function save(patch: Partial<KeepAwakeSettings>) {
     const p = settingsProblem({ ...info, ...patch });
     if (p) {
       error = p;
-      note = '';
       return;
     }
     busy = true;
     error = '';
-    note = '';
     const r = await putKeepAwake(patch);
     busy = false;
     if (r.ok && r.info) put = { info: r.info, after: pushed };
     if (!r.ok) error = r.error ?? 'Not changed.';
-    else note = r.saved ? 'Saved on the device.' : 'Applied until the device restarts (its disk is read-only).';
   }
 
   // A number field: saved when it is left or Enter is pressed, if it changed.
@@ -82,7 +78,7 @@
         onchange={(e) => num('interval_ms', e.currentTarget.value)} /></label>
     </div>
   </details>
-  {#if error}<p class="err" role="alert">{error}</p>{:else if note}<p class="why">{note}</p>{/if}
+  {#if error}<p class="err" role="alert">{error}</p>{/if}
 </div>
 
 <style>

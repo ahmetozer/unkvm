@@ -190,20 +190,10 @@ impl Control {
         }))
     }
 
-    /// Start with these pointer settings, saved into `config_path` on change (unless its
-    /// filesystem is read-only). Call before the control is shared.
-    pub fn with_pointer(
-        mut self,
-        settings: crate::hid::PointerSettings,
-        config_path: Option<std::path::PathBuf>,
-        read_only: crate::state::ReadOnlyCheck,
-    ) -> Self {
+    /// Start with these pointer settings. Call before the control is shared.
+    pub fn with_pointer(mut self, settings: crate::hid::PointerSettings) -> Self {
         let inner = Arc::get_mut(&mut self.0).expect("with_pointer before the control is shared");
         inner.pointer.send_replace(settings);
-        inner.keep_awake_store.config_path = config_path.clone();
-        inner.keep_awake_store.read_only = read_only.clone();
-        inner.pointer_store.config_path = config_path;
-        inner.pointer_store.read_only = read_only;
         self
     }
 

@@ -288,8 +288,10 @@ not MJPEG-only".
 `lib/processing.ts` turns the stats document into these figures; a figure the server does not give is
 left out (for example the decoder lines when the source never decodes JPEG, or the level before the
 first keyframe). The panel polls `GET /api/video/stats` once a second while it is open (the old
-bandwidth panel did the same; the statistics overlay has its own poll). The "Not saved: read-only
-system." note is shown once, under the header, for every control of the panel.
+bandwidth panel did the same; the statistics overlay has its own poll). Changes apply at once and stay in
+memory: a footer below the sections lists what differs from the config file (`GET /api/settings`,
+every 2 s) and its Save button writes it there (`POST /api/settings/save`; login and the same
+Origin check as the other settings routes). Save is off with nothing to save or a read-only disk.
 
 Where the old controls went: bandwidth button and panel -> Settings > Video; K/M lights button ->
 stays on the toolbar and opens Settings > Input (its panel is the Input section); lock-key lights,

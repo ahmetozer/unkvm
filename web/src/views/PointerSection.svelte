@@ -20,7 +20,6 @@
   const lock = input?.pointerLock;
 
   let busy = $state(false);
-  let note = $state('');
   let error = $state('');
   let custom = $state(false);
   let draft = $state<Area>([...FULL]);
@@ -31,11 +30,9 @@
   async function save(patch: { mode?: PointerMode; area?: Area }) {
     busy = true;
     error = '';
-    note = '';
     const r = await putPointer(patch);
     busy = false;
     if (!r.ok) error = r.error ?? 'Not changed.';
-    else note = r.saved ? 'Saved on the device.' : 'Applied until the device restarts (its disk is read-only).';
   }
 
   function pick(id: string) {
@@ -126,7 +123,7 @@
       <button class="text" disabled={busy || !!draftProblem} onclick={async () => { await save({ area: draft.map(round2) as Area }); if (!error) custom = false; }} data-testid="pointer-apply">Apply</button>
     </div>
   {/if}
-  {#if error}<p class="err" role="alert">{error}</p>{:else if note}<p class="why" role="status">{note}</p>{/if}
+  {#if error}<p class="err" role="alert">{error}</p>{/if}
 </div>
 
 <style>

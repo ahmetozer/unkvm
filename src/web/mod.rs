@@ -8,6 +8,7 @@
 
 pub mod localca;
 pub mod mjpeg;
+mod save;
 pub mod tls;
 pub mod video;
 
@@ -59,6 +60,8 @@ pub struct AppState {
     pub settings: video::SharedSettings,
     /// Where settings are saved; `None` keeps them in memory (tests).
     pub config_path: Option<std::path::PathBuf>,
+    /// A USB helper: its keep-awake settings are the primary's, never its own file's.
+    pub helper: bool,
     /// Set after the "cannot save" warning was logged; cleared by a successful save.
     pub save_warned: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Read-only-filesystem check; `None` is the real `statvfs` one (tests inject one).
@@ -177,6 +180,7 @@ impl AppState {
             webrtc: Some(webrtc),
             settings: std::sync::Arc::new(std::sync::Mutex::new(settings)),
             config_path: None,
+            helper: false,
             save_warned: Default::default(),
             read_only: None,
             presets: std::sync::Arc::new(cfg.video.presets.clone()),
@@ -401,7 +405,10 @@ pub fn app(auth: auth::Auth, ctrl: crate::control::Control) -> Router {
 /// The full app: [`router_with`] plus the control and login routes, behind
 /// the auth guard.
 pub fn app_with(auth: auth::Auth, ctrl: crate::control::Control, state: &AppState) -> Router {
-    auth::protect(router_with(state).merge(crate::control::routes(ctrl)), auth)
+    let routes = router_with(state)
+        .merge(save::routes(state.clone(), ctrl.clone()))
+        .merge(crate::control::routes(ctrl));
+    auth::protect(routes, auth)
 }
 
 /// Run the server until `shutdown` resolves. `config_path` locates the config file, which

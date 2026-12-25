@@ -281,30 +281,6 @@ pub(crate) async fn update_settings(st: AppState, body: String) -> Response {
             Err(r) => return r,
         }
     }
-    // Saving must never block applying: on a read-only disk nothing is written at all.
-    let cp = st.config_path.clone();
-    let ro = st.read_only_check();
-    let saved = tokio::task::spawn_blocking(move || {
-        crate::state::save_video_full(
-            cp.as_deref(),
-            &*ro,
-            &new,
-            patch.capture.as_ref(),
-            jpeg.map(DecoderChoice::name),
-            encoder.map(EncoderKind::config_name),
-        )
-    })
-    .await
-    .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
-    let failed = matches!(saved, crate::state::Saved::Failed(_));
-    if crate::state::first_failure(&st.save_warned, !failed) {
-        if let crate::state::Saved::Failed(why) = &saved {
-            tracing::warn!(
-                "video settings are applied but could not be saved ({why}); they will be lost \
-                 at restart"
-            );
-        }
-    }
     *st.settings.lock().unwrap_or_else(|e| e.into_inner()) = new;
     apply(&st, &new);
     if let Some(c) = jpeg {
@@ -329,17 +305,6 @@ pub(crate) async fn update_settings(st: AppState, body: String) -> Response {
     if patch.capture.is_some() {
         // Not yet applied: no viewer, the device is opened with it at the next start.
         r["capture_pending"] = json!(capture_pending);
-    }
-    match &saved {
-        crate::state::Saved::Config => r["saved"] = json!(true),
-        crate::state::Saved::ReadOnly => {
-            r["saved"] = json!(false);
-            r["read_only"] = json!(true);
-        }
-        crate::state::Saved::Failed(why) => {
-            r["saved"] = json!(false);
-            r["save_error"] = json!(why);
-        }
     }
     Json(r).into_response()
 }

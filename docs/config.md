@@ -17,14 +17,14 @@ keys are ignored.
 | `gpio_device` | `"/dev/gpiochip0"` | GPIO chip for the reset and power-detect lines |
 | `reset_pin`, `reset_inverted`, `reset_delay`, `reset_settle`, `reset_on_start` | -1, false, 0.1, 1.0, true | MCU reset line (PiKVM v1: 25, true) |
 | `power_detect_pin`, `power_detect_pull_down` | -1, false | GPIO that reads high while the target side of the MCU is powered |
-| `pointer` | `"default"` | which pointer the page drives: `"default"` (the backend's: `otg.relative_mouse`, or what the MCU reports), `"absolute"` or `"relative"`; the last two only with a backend that has both (the USB gadget, also through a helper). Set at run time in Settings › Input (`PUT /api/hid/pointer`, saved here unless the disk is read-only) |
+| `pointer` | `"default"` | which pointer the page drives: `"default"` (the backend's: `otg.relative_mouse`, or what the MCU reports), `"absolute"` or `"relative"`; the last two only with a backend that has both (the USB gadget, also through a helper). Set at run time in Settings › Input (`PUT /api/hid/pointer`); Save in the panel writes it here |
 | `pointer_area` | `[0, 0, 100, 100]` | the part of the target's absolute pointer range the captured display covers, `[x, y, width, height]` in percent (hundredths kept; at least 1 a side). For a target whose absolute range spans several displays, e.g. `[50, 0, 50, 100]`: the captured display is the right one of two equal displays side by side. Applied on the primary to every absolute move (mouse, touch, wake); the first and last pixel of the captured display stay on it. A bad value refuses the start. Settings › Input › Captured display |
 
 ## `[hid.keep_awake]`
 
 Keep-awake: after `idle_secs` without user input the pointer draws a tiny circle so the target
-never goes to sleep. Set at run time in Settings › Input › Keep awake (`PUT /api/hid/keep_awake`,
-saved here unless the disk is read-only) or with the MCP tool `settings_set` ([mcp.md](mcp.md)). A bad value refuses the start.
+never goes to sleep. Set at run time in Settings › Input › Keep awake (`PUT /api/hid/keep_awake`)
+or with the MCP tool `settings_set` ([mcp.md](mcp.md)); in memory until Save in the panel writes it here. A bad value refuses the start.
 
 | Key | Default | Meaning |
 |---|---|---|

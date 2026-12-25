@@ -64,7 +64,7 @@ export function areaFromPixels(desk: { w: number; h: number }, disp: { x: number
   return areaProblem(a) ? null : a;
 }
 
-export interface PutResult { ok: boolean; info?: PointerInfo; saved?: boolean; error?: string }
+export interface PutResult { ok: boolean; info?: PointerInfo; error?: string }
 
 export async function putPointer(
   patch: { mode?: PointerMode; area?: Area },
@@ -77,9 +77,9 @@ export async function putPointer(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    const v = (await r.json().catch(() => ({}))) as PointerInfo & { saved?: boolean; error?: string };
+    const v = (await r.json().catch(() => ({}))) as PointerInfo & { error?: string };
     if (!r.ok) return { ok: false, error: v.error ?? `HTTP ${r.status}` };
-    return { ok: true, info: v, saved: v.saved };
+    return { ok: true, info: v };
   } catch {
     return { ok: false, error: 'The device did not answer.' };
   }

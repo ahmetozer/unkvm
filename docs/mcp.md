@@ -73,8 +73,10 @@ card counts as that), `unknown` without video, and adds a screenshot for a sessi
 ### Settings
 
 `settings_get` and `settings_set` work on the web page's Settings, through the same code, so
-they are checked the same way, saved on the device (unless its disk is read-only) and stay
-after the session ends. An open settings panel shows video changes when it is opened again.
+they are checked the same way. A change applies at once and is kept in memory until unkvm
+restarts: the config file is not written (the answer says `persisted: false`), and there is no
+MCP tool to save. The web page's panel lists it as unsaved, and its Save button writes it like
+any other change. An open settings panel shows video changes when it is opened again.
 
 | Group | Fields |
 |---|---|
