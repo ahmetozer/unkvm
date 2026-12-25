@@ -138,10 +138,27 @@ pub fn resolve(want: Want) -> Option<PathBuf> {
 }
 
 fn is_capture(c: &Candidate) -> bool {
+    is_capture_cap(&c.cap)
+}
+
+fn is_capture_cap(c: &Capability) -> bool {
     matches!(
         c.kind(),
         DeviceKind::CsiBridge | DeviceKind::Uvc | DeviceKind::OtherCapture
     )
+}
+
+/// Whether the configured node failed in a way that means the device is not
+/// there (gone, renumbered, or another kind of node), rather than busy or
+/// forbidden.
+fn configured_is_wrong<D>(first: &io::Result<D>, cap_of: impl Fn(&D) -> &Capability) -> bool {
+    match first {
+        Ok(d) => !is_capture_cap(cap_of(d)),
+        Err(e) => !matches!(
+            e.raw_os_error(),
+            Some(libc::EBUSY | libc::EACCES | libc::EPERM)
+        ),
+    }
 }
 
 /// The same physical device as `id`.
@@ -184,7 +201,10 @@ impl Tracker {
     /// When it cannot be opened, or it is now another device than the one
     /// opened last, the device last opened is looked for among the nodes
     /// `scan` gives and opened where it is now. With `auto`, the device
-    /// last opened is preferred over the first one found.
+    /// last opened is preferred over the first one found. When nothing was
+    /// opened yet and the configured node is missing or not a capture node
+    /// (renumbered since the config was written), the device `auto` would
+    /// pick is used instead; the config is not changed.
     pub fn open<D>(
         &self,
         configured: &Path,
@@ -207,10 +227,15 @@ impl Tracker {
             return Ok((d, pick.path.clone()));
         }
         let first = open(configured).map(|d| (d, configured.to_owned()));
-        if let (Ok((d, _)), None) = (&first, &id) {
-            self.remember(cap_of(d));
-        }
         let Some(id) = id else {
+            if configured_is_wrong(&first, |(d, _)| cap_of(d)) {
+                if let Some(r) = self.open_instead(configured, &first, want, &open, &cap_of, scan) {
+                    return Ok(r);
+                }
+            }
+            if let Ok((d, _)) = &first {
+                self.remember(cap_of(d));
+            }
             return first;
         };
         if let Ok((d, _)) = &first {
@@ -244,6 +269,39 @@ impl Tracker {
             self.remember(cap_of(d));
         }
         first
+    }
+
+    /// The device `auto` would pick for `want`, opened in place of the
+    /// configured node that `first` says is wrong.
+    fn open_instead<D>(
+        &self,
+        configured: &Path,
+        first: &io::Result<(D, PathBuf)>,
+        want: Want,
+        open: &impl Fn(&Path) -> io::Result<D>,
+        cap_of: &impl Fn(&D) -> &Capability,
+        scan: impl Fn() -> Vec<Candidate>,
+    ) -> Option<(D, PathBuf)> {
+        let found = scan();
+        let c = choose(&found, want).filter(|c| c.path != configured)?;
+        let d = open(&c.path)
+            .inspect_err(|e| tracing::debug!("video: cannot open {}: {e}", c.path.display()))
+            .ok()?;
+        let cap = cap_of(&d);
+        tracing::warn!(
+            "video: {}: {}; using the capture device at {} ({}, {}, {}) instead (config unchanged)",
+            configured.display(),
+            match first {
+                Ok((d, _)) => format!("not a capture device ({})", cap_of(d).driver),
+                Err(e) => e.to_string(),
+            },
+            c.path.display(),
+            cap.driver,
+            cap.card,
+            cap.bus_info
+        );
+        self.remember(cap);
+        Some((d, c.path.clone()))
     }
 }
 
@@ -487,6 +545,80 @@ mod tests {
         assert_eq!(open_in(&t, "auto", &f).unwrap(), Path::new("/dev/video2"));
         let e = open_in(&t, "auto", &[]).unwrap_err();
         assert_eq!(e.raw_os_error(), Some(libc::ENODEV));
+    }
+
+    #[test]
+    fn tracker_at_start_uses_the_capture_device_when_the_configured_node_is_wrong() {
+        let codec = Candidate {
+            path: "/dev/video0".into(),
+            cap: Capability {
+                driver: "mtk-vcodec-dec".into(),
+                card: "dec".into(),
+                bus_info: String::new(),
+                caps: M2M,
+            },
+        };
+        let f = vec![codec.clone(), uvc(3, "USB Video", "usb-1.2")];
+        // Missing node (renumbered after a replug).
+        let t = Tracker::default();
+        assert_eq!(
+            open_in(&t, "/dev/video2", &f).unwrap(),
+            Path::new("/dev/video3")
+        );
+        assert_eq!(t.last().unwrap().bus_info, "usb-1.2");
+        // Followed from then on, by what it said about itself.
+        assert_eq!(
+            open_in(&t, "/dev/video2", &f).unwrap(),
+            Path::new("/dev/video3")
+        );
+        // A codec node, refused by the opener.
+        let t = Tracker::default();
+        assert_eq!(
+            open_in(&t, "/dev/video0", &f).unwrap(),
+            Path::new("/dev/video3")
+        );
+        // A codec node that opens (the mode lister queries any node).
+        let t = Tracker::default();
+        let (_, p) = t
+            .open(
+                Path::new("/dev/video0"),
+                Want::Uvc,
+                |p| {
+                    f.iter()
+                        .find(|c| c.path == p)
+                        .map(|c| c.cap.clone())
+                        .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))
+                },
+                |c| c,
+                || f.to_vec(),
+            )
+            .unwrap();
+        assert_eq!(p, Path::new("/dev/video3"));
+        // No capture device anywhere: the configured node's error.
+        let t = Tracker::default();
+        let e = open_in(&t, "/dev/video2", &[codec]).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::ENOENT));
+        assert!(t.last().is_none());
+    }
+
+    #[test]
+    fn tracker_at_start_keeps_a_busy_configured_node() {
+        let t = Tracker::default();
+        let f = vec![uvc(3, "USB Video", "usb-1.2")];
+        let e = t
+            .open(
+                Path::new("/dev/video2"),
+                Want::Uvc,
+                |p| match p.to_str() {
+                    Some("/dev/video2") => Err(io::Error::from_raw_os_error(libc::EBUSY)),
+                    _ => fake_open(&f)(p),
+                },
+                |c| c,
+                || f.to_vec(),
+            )
+            .map(|(_, p)| p)
+            .unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EBUSY));
     }
 
     #[test]
