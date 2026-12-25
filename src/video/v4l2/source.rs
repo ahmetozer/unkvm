@@ -124,21 +124,22 @@ pub trait Opener: Send {
 
 // ---------------------------------------------------------------- real device
 
-pub struct RealOpener;
+/// "auto" looks for the CSI bridge on every attempt (not once at start-up);
+/// a bridge that comes back under another node number (driver rebound) is
+/// found again (see [`super::detect::Tracker`]).
+#[derive(Default)]
+pub struct RealOpener(super::detect::Tracker);
 
 impl Opener for RealOpener {
     fn open(&mut self, path: &Path) -> io::Result<Box<dyn CaptureDevice>> {
-        // "auto": look for the CSI bridge now (not once at start-up).
-        let found;
-        let path = match path.to_str() {
-            Some(p) if super::detect::is_auto(p) => {
-                found = super::detect::resolve(super::detect::Want::Csi)
-                    .ok_or_else(|| io::Error::from_raw_os_error(libc::ENODEV))?;
-                found.as_path()
-            }
-            _ => path,
-        };
-        Ok(Box::new(RealDevice::open(path)?))
+        let (dev, _) = self.0.open(
+            path,
+            super::detect::Want::Csi,
+            RealDevice::open,
+            |d| &d.cap,
+            super::detect::scan,
+        )?;
+        Ok(Box::new(dev))
     }
 }
 
@@ -339,7 +340,7 @@ pub struct V4l2Source {
 impl V4l2Source {
     /// The real device at `cfg.device`. Never fails: a missing device is a state.
     pub fn new(cfg: V4l2Config) -> Self {
-        Self::with_opener(cfg, Box::new(RealOpener))
+        Self::with_opener(cfg, Box::<RealOpener>::default())
     }
 
     pub fn with_opener(cfg: V4l2Config, opener: Box<dyn Opener>) -> Self {

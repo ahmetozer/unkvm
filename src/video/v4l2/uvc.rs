@@ -13,15 +13,20 @@
 //!    are decoded by a [`DecodePool`] (consecutive frames on different cores)
 //!    while this thread goes on capturing; a JPEG byte-identical to the last
 //!    decoded one (a still screen) is not decoded again;
-//! 3. when the device vanishes (unplug) the source reports
-//!    [`Signal::NoDevice`], sends a placeholder picture, and tries to open the
-//!    device again every `retry` until it returns.
+//! 3. when the device vanishes (unplug, driver unbound: `ENODEV` or
+//!    `POLLERR` from the node) the source reports [`Signal::NoDevice`], sends
+//!    a placeholder picture, and tries to open the device again every `retry`
+//!    until it returns, also under another node number
+//!    ([`detect::Tracker`]);
+//! 4. when no frame comes for `frame_timeout` while streaming (a device
+//!    that hangs without going away) the source reports [`Signal::Lost`],
+//!    closes and reopens it, and reports `Ok` again only with the next frame.
 //!
-//! There is no "no signal" state: a dongle with nothing connected to its
+//! There is no "no signal" state for the HDMI input: a dongle with nothing connected to its
 //! HDMI input still streams (usually a blue or black picture), and that
-//! picture is what the viewer gets. The state the UI sees is either
-//! `Signal::Ok` or `Signal::NoDevice` (and `Signal::Unstable` when the
-//! device is there but offers nothing usable).
+//! picture is what the viewer gets. The state the UI sees is `Signal::Ok`,
+//! `Signal::NoDevice`, `Signal::Lost` (the device stopped giving frames) or
+//! `Signal::Unstable` (the device is there but offers nothing usable).
 //!
 //! Broken JPEG frames, which dongles produce now and then, are dropped and
 //! counted; they are never passed on and never fatal.
@@ -230,18 +235,21 @@ pub trait UvcOpener: Send {
     fn open(&mut self, path: &Path) -> io::Result<Box<dyn UvcDevice>>;
 }
 
-/// Opens the real node; `auto` is resolved on every attempt, because the
-/// number changes when a dongle is replugged.
-pub struct RealUvcOpener;
+/// Opens the real node; `auto` is resolved on every attempt, and a device
+/// that comes back under another number (rebind, replug) is found again by
+/// what it said about itself (see [`detect::Tracker`]).
+pub struct RealUvcOpener(pub detect::Tracker);
 
 impl UvcOpener for RealUvcOpener {
     fn open(&mut self, path: &Path) -> io::Result<Box<dyn UvcDevice>> {
-        let path = match path.to_str() {
-            Some(p) if detect::is_auto(p) => detect::resolve(DeviceWant::Uvc)
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::ENODEV))?,
-            _ => path.to_owned(),
-        };
-        Ok(Box::new(RealUvc::open(&path)?))
+        let (dev, _) = self.0.open(
+            path,
+            DeviceWant::Uvc,
+            RealUvc::open,
+            |d| &d.cap,
+            detect::scan,
+        )?;
+        Ok(Box::new(dev))
     }
 }
 
@@ -380,14 +388,19 @@ pub fn mjpeg_modes(offers: &[FormatOffer]) -> Vec<ModeSize> {
 
 /// Reads the MJPEG modes of the device at `path` (`auto` resolved) without
 /// streaming: for the API while the pipeline is stopped.
-fn real_lister(path: PathBuf, want: WantMode) -> Lister {
+fn real_lister(path: PathBuf, want: WantMode, tracker: detect::Tracker) -> Lister {
     Box::new(move || {
-        let path = match path.to_str() {
-            Some(p) if detect::is_auto(p) => detect::resolve(DeviceWant::Uvc)
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::ENODEV))?,
-            _ => path.clone(),
-        };
-        let dev = Device::open(&path)?;
+        let ((dev, _), _) = tracker.open(
+            &path,
+            DeviceWant::Uvc,
+            |p| {
+                let d = Device::open(p)?;
+                let c = d.query_cap()?;
+                Ok((d, c))
+            },
+            |(_, c)| c,
+            detect::scan,
+        )?;
         let offers = read_offers(&dev, BufType::VideoCapture, want)?;
         Ok(mjpeg_modes(&offers))
     })
@@ -631,6 +644,8 @@ pub struct UvcSource {
     state: State,
     signal: Option<Signal>,
     reason: String,
+    /// After a stall: the `Ok` to report once a frame arrives again.
+    ok_on_frame: Option<String>,
     events: VecDeque<SourceEvent>,
     placeholder: Option<(u32, u32, &'static str, Bytes)>,
     placeholder_at: Instant,
@@ -664,6 +679,7 @@ pub struct UvcSource {
 impl UvcSource {
     /// The real device at `cfg.device`. Never fails: a missing device is a state.
     pub fn new(cfg: UvcConfig) -> Self {
+        let tracker = detect::Tracker::default();
         let lister = real_lister(
             cfg.device.clone(),
             WantMode {
@@ -671,8 +687,9 @@ impl UvcSource {
                 height: cfg.height,
                 fps: cfg.fps,
             },
+            tracker.clone(),
         );
-        Self::build(cfg, Box::new(RealUvcOpener), Some(lister))
+        Self::build(cfg, Box::new(RealUvcOpener(tracker)), Some(lister))
     }
 
     pub fn with_opener(cfg: UvcConfig, opener: Box<dyn UvcOpener>) -> Self {
@@ -701,6 +718,7 @@ impl UvcSource {
             state: State::Closed { retry_at: now },
             signal: None,
             reason: String::new(),
+            ok_on_frame: None,
             events: VecDeque::new(),
             placeholder: None,
             placeholder_at: now,
@@ -767,6 +785,7 @@ impl UvcSource {
     }
 
     fn close(&mut self, now: Instant) {
+        self.ok_on_frame = None;
         self.ctl.set_current(None);
         self.state = State::Closed {
             retry_at: now + self.cfg.timing.retry,
@@ -919,17 +938,21 @@ impl UvcSource {
             .interval
             .map(|i| format!(" @{:.0} fps", i.fps()))
             .unwrap_or_default();
-        self.set_signal(
-            Signal::Ok,
-            format!(
-                "capturing {}x{} {}{rate} ({} on {})",
-                started.fmt.width,
-                started.fmt.height,
-                started.fmt.fourcc,
-                dev.capability().driver,
-                dev.capability().card
-            ),
+        let reason = format!(
+            "capturing {}x{} {}{rate} ({} on {})",
+            started.fmt.width,
+            started.fmt.height,
+            started.fmt.fourcc,
+            dev.capability().driver,
+            dev.capability().card
         );
+        if self.signal == Some(Signal::Lost) {
+            // It stalled before: only a frame shows it works again.
+            self.ok_on_frame = Some(reason);
+        } else {
+            self.ok_on_frame = None;
+            self.set_signal(Signal::Ok, reason);
+        }
     }
 
     fn fail_open(&mut self, e: BeginErr, dev: &mut Box<dyn UvcDevice>, now: Instant) {
@@ -1441,6 +1464,9 @@ impl UvcSource {
                 let mut ev = SourceEvent::Idle;
                 match r {
                     Ok(UvcWait::Frame { captured_us }) => {
+                        if let Some(reason) = self.ok_on_frame.take() {
+                            self.set_signal(Signal::Ok, reason);
+                        }
                         let dims = self.last_size;
                         // YUYV size comes from the negotiated format.
                         let dims = if mjpeg { None } else { dims };
@@ -1471,7 +1497,14 @@ impl UvcSource {
                         }
                     }
                     Ok(UvcWait::Timeout) if now - last_frame >= t.frame_timeout => {
-                        tracing::info!("video: {}: no frames, reopening", self.path());
+                        // Streaming but silent: hung, or gone without saying so.
+                        self.set_signal(
+                            Signal::Lost,
+                            format!(
+                                "no frames for {:.1} s, reopening",
+                                (now - last_frame).as_secs_f64()
+                            ),
+                        );
                         dev.stop();
                         self.close(now);
                     }
@@ -1487,9 +1520,9 @@ impl UvcSource {
                         if is_gone(&e) {
                             self.set_signal(Signal::NoDevice, format!("device lost ({e})"));
                         } else {
-                            tracing::info!(
-                                "video: {}: capture error ({e}), reopening",
-                                self.path()
+                            self.set_signal(
+                                Signal::Lost,
+                                format!("capture error ({e}), reopening"),
                             );
                         }
                         self.close(now);
@@ -1560,6 +1593,7 @@ fn placeholder_text(s: Signal) -> &'static str {
     match s {
         Signal::Ok => "",
         Signal::NoDevice => "NO VIDEO DEVICE",
+        Signal::Lost => "NO FRAMES",
         // Present but unusable (no MJPEG/YUYV, cannot start).
         _ => "NO USABLE FORMAT",
     }
@@ -2426,6 +2460,39 @@ mod tests {
         assert!(is_frame(ev.last().unwrap()));
         assert_eq!(w.lock().unwrap().opens, 2);
         assert_eq!(s.stats().reopens, 1);
+    }
+
+    #[test]
+    fn a_device_that_stops_giving_frames_is_lost_until_a_frame_comes_again() {
+        let w = mjpeg_world();
+        {
+            // A still picture: the same JPEG again and again, then silence.
+            let mut g = w.lock().unwrap();
+            for _ in 0..3 {
+                g.script.push_back(Step::Frame(SMALL_JPEG.to_vec()));
+            }
+        }
+        let mut s = source(&w);
+        s.cfg.timing.frame_timeout = Duration::from_millis(50);
+        let ev = pump(&mut s, |e| matches!(e, SourceEvent::Signal(Signal::Lost)));
+        assert!(matches!(ev[0], SourceEvent::Signal(Signal::Ok)), "{ev:?}");
+        assert_eq!(frames_of(&ev).len(), 3);
+        assert_eq!(s.signal(), Some(Signal::Lost));
+        // It is reopened, but opening alone does not make it "ok".
+        let ev = pump(&mut s, |_| w.lock().unwrap().opens >= 3);
+        assert!(
+            !ev.iter().any(|e| matches!(e, SourceEvent::Signal(_))),
+            "{ev:?}"
+        );
+        assert_eq!(s.signal(), Some(Signal::Lost));
+        // A frame: ok again.
+        w.lock()
+            .unwrap()
+            .script
+            .push_back(Step::Frame(SMALL_JPEG.to_vec()));
+        let ev = pump(&mut s, |e| matches!(e, SourceEvent::Signal(Signal::Ok)));
+        assert!(matches!(ev.last(), Some(SourceEvent::Signal(Signal::Ok))));
+        assert_eq!(s.signal(), Some(Signal::Ok));
     }
 
     #[test]
