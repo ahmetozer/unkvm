@@ -279,7 +279,8 @@ pub const TOOLS: &[Tool] = &[
         title: "Read the KVM's settings",
         description: "The settings the web page changes at run time, with what may be chosen: \
             video (bitrate, frame limit, capture mode = resolution and fps, encoder, MJPEG \
-            decoder, presets), pointer (absolute or relative, captured area), keep_awake and \
+            decoder, JPEG quality of the capture device with whether it has that setting, \
+            presets), pointer (absolute or relative, captured area), keep_awake and \
             digitizer (the USB pen & touch device: mode, null when it cannot be set).",
         schema: no_args,
         read_only: true,
@@ -291,7 +292,8 @@ pub const TOOLS: &[Tool] = &[
         description: "Change settings as the web page does: give only what should change. They \
             apply at once and are kept in memory until unkvm restarts (not written to its \
             config file). capture must be one of \
-            settings_get's video.capture.modes. pointer.mode relative refuses x, y in the \
+            settings_get's video.capture.modes. jpeg_quality only works where settings_get \
+            says video.jpeg_quality.supported. pointer.mode relative refuses x, y in the \
             mouse tools. keep_awake.mode always stops the target sleeping: after idle_secs \
             without input the pointer circles and returns, with no click or key. digitizer \
             (off, pen, touch, pen+touch) adds or removes the USB pen & touch device: the target \
@@ -320,6 +322,9 @@ pub const TOOLS: &[Tool] = &[
                                 },
                                 "required": ["width", "height", "fps"]
                             },
+                            "jpeg_quality": { "type": "integer", "minimum": 0, "maximum": 100,
+                                              "description": "Capture device's JPEG quality; \
+                                                0: its own (back after a re-plug)." },
                             "jpeg_decoder": { "type": "string",
                                               "enum": ["auto", "software", "hardware"] },
                             "encoder": { "type": "string",

@@ -54,6 +54,7 @@ use crate::video::jpeg_enc::JpegEncoder;
 use crate::video::jpeg_pool::{DecodePool, Done};
 use crate::video::jpeg_tap::{Availability, JpegTap};
 use crate::video::pattern::render_message;
+use crate::video::quality::{self, QualityControl};
 use crate::video::types::*;
 use bytes::Bytes;
 use std::cell::Cell;
@@ -229,6 +230,10 @@ pub trait UvcDevice: Send {
     ) -> io::Result<UvcWait>;
     /// Frames the device layer threw away as broken (cumulative).
     fn broken_frames(&self) -> u64;
+    /// How this device's JPEG quality can be set, if it can.
+    fn quality_backend(&self) -> Option<Arc<dyn quality::Backend>> {
+        None
+    }
 }
 
 pub trait UvcOpener: Send {
@@ -406,6 +411,17 @@ fn real_lister(path: PathBuf, want: WantMode, tracker: detect::Tracker) -> Liste
     })
 }
 
+/// Looks for a way to set the JPEG quality while the pipeline is stopped.
+fn real_prober(path: PathBuf) -> quality::Prober {
+    Box::new(move || {
+        let path = match path.to_str() {
+            Some(p) if detect::is_auto(p) => detect::resolve(DeviceWant::Uvc)?,
+            _ => path.clone(),
+        };
+        quality::detect(&Arc::new(Device::open(&path).ok()?))
+    })
+}
+
 /// Why a mode could not be started.
 struct BeginErr {
     signal: Signal,
@@ -553,6 +569,10 @@ impl UvcDevice for RealUvc {
     fn broken_frames(&self) -> u64 {
         self.broken
     }
+
+    fn quality_backend(&self) -> Option<Arc<dyn quality::Backend>> {
+        quality::detect(&self.dev)
+    }
 }
 
 // ------------------------------------------------------------- state machine
@@ -672,6 +692,8 @@ pub struct UvcSource {
     tap: Option<Arc<JpegTap>>,
     /// Capture mode choice, shared with the web API.
     ctl: Arc<CaptureControl>,
+    /// JPEG quality choice, shared with the web API.
+    quality: Arc<QualityControl>,
     /// The placeholder as JPEG, for the tap: (text, width, height, bytes).
     placeholder_jpeg: Option<(&'static str, u32, u32, Vec<u8>)>,
 }
@@ -689,7 +711,10 @@ impl UvcSource {
             },
             tracker.clone(),
         );
-        Self::build(cfg, Box::new(RealUvcOpener(tracker)), Some(lister))
+        let prober = real_prober(cfg.device.clone());
+        let mut s = Self::build(cfg, Box::new(RealUvcOpener(tracker)), Some(lister));
+        s.quality = Arc::new(QualityControl::new(Some(prober)));
+        s
     }
 
     pub fn with_opener(cfg: UvcConfig, opener: Box<dyn UvcOpener>) -> Self {
@@ -699,6 +724,10 @@ impl UvcSource {
     /// The capture mode control (tests).
     pub fn control(&self) -> Arc<CaptureControl> {
         self.ctl.clone()
+    }
+
+    pub fn quality(&self) -> Arc<QualityControl> {
+        self.quality.clone()
     }
 
     fn build(cfg: UvcConfig, opener: Box<dyn UvcOpener>, lister: Option<Lister>) -> Self {
@@ -713,6 +742,7 @@ impl UvcSource {
         ));
         Self {
             ctl,
+            quality: Arc::new(QualityControl::new(None)),
             cfg,
             opener,
             state: State::Closed { retry_at: now },
@@ -787,6 +817,7 @@ impl UvcSource {
     fn close(&mut self, now: Instant) {
         self.ok_on_frame = None;
         self.ctl.set_current(None);
+        self.quality.closed();
         self.state = State::Closed {
             retry_at: now + self.cfg.timing.retry,
         };
@@ -934,6 +965,10 @@ impl UvcSource {
             height: started.fmt.height,
             fps,
         }));
+        // Again after every start: a re-plugged device has its own quality back. Only MJPEG
+        // pictures have one.
+        self.quality
+            .started(dev.quality_backend().filter(|_| mjpeg));
         let rate = started
             .interval
             .map(|i| format!(" @{:.0} fps", i.fps()))
@@ -1574,6 +1609,10 @@ impl UvcSource {
 impl VideoSource for UvcSource {
     fn capture_control(&self) -> Option<Arc<CaptureControl>> {
         Some(self.ctl.clone())
+    }
+
+    fn quality_control(&self) -> Option<Arc<QualityControl>> {
+        Some(self.quality.clone())
     }
 
     fn attach_jpeg_tap(&mut self, tap: Arc<JpegTap>) -> bool {

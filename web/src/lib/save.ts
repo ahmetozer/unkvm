@@ -15,6 +15,7 @@ const NAMES: Record<string, string> = {
   'video.auto_bitrate': 'auto bitrate',
   'video.capture': 'capture mode',
   'video.jpeg_decoder': 'JPEG decoder',
+  'video.jpeg_quality': 'JPEG quality',
   'video.encoder': 'video encoder',
   'hid.pointer': 'pointer',
   'hid.pointer_area': 'captured display',

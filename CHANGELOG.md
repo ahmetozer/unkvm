@@ -15,6 +15,9 @@ First public version.
   (V4L2 M2M), software VP8 (libvpx), MJPEG passthrough ("Lowest latency"); hardware or software
   MJPEG decoding, both choosable live in the settings panel (video encoder: Auto, Hardware
   H.264, Software VP8).
+- JPEG quality of the capture device, changed while it runs (Settings > Video, MCP
+  `settings_set` `jpeg_quality`, `[video] jpeg_quality`): through the V4L2 control, or over HID
+  on MS2130 dongles; hidden where the device has neither.
 - Input: keyboard and mouse through the USB gadget (configfs), or PiKVM-compatible HID
   microcontrollers over SPI or serial; absolute and relative pointer, touch, on-screen keys,
   keep-awake, HID reset line.

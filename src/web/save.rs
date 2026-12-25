@@ -34,6 +34,7 @@ struct Video {
     changes: Vec<Change>,
     capture: Option<crate::video::capture::CaptureMode>,
     jpeg: Option<&'static str>,
+    quality: Option<u8>,
     encoder: Option<&'static str>,
 }
 
@@ -42,6 +43,7 @@ async fn video(st: &AppState, cfg: &Config) -> Video {
         changes: Vec::new(),
         capture: None,
         jpeg: None,
+        quality: None,
         encoder: None,
     };
     let Some(pipeline) = &st.video else {
@@ -83,6 +85,17 @@ async fn video(st: &AppState, cfg: &Config) -> Video {
         v.jpeg = Some(now.name());
         v.changes
             .push(("video.jpeg_decoder", json!(file.name()), json!(now.name())));
+    }
+    if let Some(q) = pipeline.quality() {
+        let now = q.wanted();
+        if cfg.video.jpeg_quality != u32::from(now) {
+            v.quality = Some(now);
+            v.changes.push((
+                "video.jpeg_quality",
+                json!(cfg.video.jpeg_quality),
+                json!(now),
+            ));
+        }
     }
     let file = EncoderKind::parse(&cfg.video.encoder).unwrap_or(EncoderKind::Auto);
     let now = st.encoder_switch.choice();
@@ -255,7 +268,7 @@ async fn save(State((st, ctrl)): State<(AppState, Control)>, _: crate::auth::Ses
     if !v.changes.is_empty() {
         let now = *st.settings.lock().unwrap_or_else(|e| e.into_inner());
         let (cp, ro) = (st.config_path.clone(), st.read_only_check());
-        let (capture, jpeg, encoder) = (v.capture, v.jpeg, v.encoder);
+        let (capture, jpeg, quality, encoder) = (v.capture, v.jpeg, v.quality, v.encoder);
         let r = tokio::task::spawn_blocking(move || {
             crate::state::save_video_full(
                 cp.as_deref(),
@@ -263,6 +276,7 @@ async fn save(State((st, ctrl)): State<(AppState, Control)>, _: crate::auth::Ses
                 &now,
                 capture.as_ref(),
                 jpeg,
+                quality,
                 encoder,
             )
         })

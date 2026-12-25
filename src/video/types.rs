@@ -153,6 +153,11 @@ pub trait VideoSource: Send {
     fn capture_control(&self) -> Option<std::sync::Arc<super::capture::CaptureControl>> {
         None
     }
+
+    /// The source's JPEG quality control, if it can have one. See [`super::quality`].
+    fn quality_control(&self) -> Option<std::sync::Arc<super::quality::QualityControl>> {
+        None
+    }
 }
 
 /// A frame encoder. Runs on its own OS thread.

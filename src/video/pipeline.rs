@@ -24,6 +24,7 @@
 
 use super::capture::CaptureControl;
 use super::jpeg_tap::{Availability, JpegFrame, JpegTap};
+use super::quality::QualityControl;
 use super::types::*;
 use bytes::Bytes;
 use std::collections::VecDeque;
@@ -185,6 +186,7 @@ pub struct PipelineHandle {
     c: Arc<Control>,
     tap: Option<Arc<JpegTap>>,
     capture: Option<Arc<CaptureControl>>,
+    quality: Option<Arc<QualityControl>>,
 }
 
 impl PipelineHandle {
@@ -208,6 +210,10 @@ impl PipelineHandle {
     /// Capture mode choice (resolution, frame rate), if the source has it.
     pub fn capture(&self) -> Option<&Arc<CaptureControl>> {
         self.capture.as_ref()
+    }
+    /// The capture device's JPEG quality, if the source can have it.
+    pub fn quality(&self) -> Option<&Arc<QualityControl>> {
+        self.quality.as_ref()
     }
     pub fn set_drop_same_frames(&self, on: bool) {
         self.c.drop_same.store(on, Ordering::SeqCst);
@@ -317,6 +323,7 @@ struct Inner {
     backoff: [u64; 5],
     tap: Option<Arc<JpegTap>>,
     capture: Option<Arc<CaptureControl>>,
+    quality: Option<Arc<QualityControl>>,
     tx: broadcast::Sender<EncodedFrame>,
     state: Mutex<State>,
 }
@@ -337,6 +344,7 @@ impl Pipeline {
         tap.set_want_raw(false);
         let tap = source.attach_jpeg_tap(tap.clone()).then_some(tap);
         let capture = source.capture_control();
+        let quality = source.quality_control();
         encoder.set_bitrate_kbps(cfg.bitrate_kbps);
         encoder.set_gop(cfg.gop);
         let (tx, _) = broadcast::channel(cfg.channel_capacity.max(2));
@@ -359,6 +367,7 @@ impl Pipeline {
                 backoff: cfg.encoder_backoff_ms,
                 tap,
                 capture,
+                quality,
                 tx,
                 state: Mutex::new(State {
                     subscribers: 0,
@@ -376,6 +385,7 @@ impl Pipeline {
             c: self.inner.c.clone(),
             tap: self.inner.tap.clone(),
             capture: self.inner.capture.clone(),
+            quality: self.inner.quality.clone(),
         }
     }
 

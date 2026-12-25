@@ -309,6 +309,22 @@ in, and absolute positions are the point's place inside that rectangle normalise
 at its centre or corners gives the same target for every shape, in both touch modes (pinned in
 `lib/shape.test.ts`). With a relative mouse the speed in x follows the displayed width.
 
+## JPEG quality (Settings > Video)
+
+How hard the capture device compresses its MJPEG pictures (`video.jpeg_quality`, 1 to 100; 0,
+the default, leaves the device's own). Lower quality means less bandwidth in Lowest latency, and a
+coarser picture in both video modes. The control is shown only for a capture device that has it:
+
+1. the V4L2 control `V4L2_CID_JPEG_COMPRESSION_QUALITY` of the video node, or else
+2. an MS2130 dongle (USB `345f:2130`), whose quantisation table is written over its HID interface
+   (`/dev/hidraw*`; unkvm needs read access to it). The table is in the chip's memory: nothing is
+   written to its flash.
+
+A change applies within a frame or two, while capturing or at the next start. unkvm writes the
+value again every time it starts capturing, as a re-plugged dongle has its own quality back. An
+MS2130 cannot be read back, so after choosing Default it keeps the last value until re-plugged.
+Like the other settings it is kept in memory until Save writes it to the config file.
+
 ## Latency test
 
 Open `/?test=latency` while the test-pattern source runs: the stream beside a local
@@ -330,7 +346,7 @@ is a touch screen (`any-pointer: coarse`) and 36 px with a mouse only (`--ctl` o
 What is in the open and what is not (the rule for new settings too):
 
 - A control someone changes stays in the open, on one line where it fits: label, "?", control
-  (capture resolution and rate, picture shape, pointer, touch mode, keep awake, the decoder and
+  (capture resolution and rate, JPEG quality, picture shape, pointer, touch mode, keep awake, the decoder and
   encoder choices, Insert as). Explanations are behind the "?" (`views/HelpTip.svelte`), not in
   sub-labels or sentences.
 - Live figures, device details and set-once numbers are behind one closed line per section
@@ -361,7 +377,7 @@ Sections (`SECTIONS` in `lib/settingspanel.ts`), stacked:
 
 | Section | Contents | Source |
 |---|---|---|
-| Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, and under Live figures the cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits, and under Live figures the received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate (`CaptureSection`); picture shape | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
+| Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, and under Live figures the cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits, and under Live figures the received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate and the JPEG quality (`CaptureSection`); picture shape | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
 | Input | keyboard and mouse state (the K and M lights, in words when one is not green), Wake target, Reset HID with its confirmation, Pointer, Pen & touch (the digitizer mode, where the device can switch it), touch mode, Pen and "Ignore touch while the pen is near" (with a pen digitizer; the latter with touch too), Keep awake; under Details what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys. Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, Black bars Auto / Off with what is found now, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct, Touchscreen with a touch digitizer), Pen (As pen / As mouse), palm rejection (per browser), Pen & touch (Off / Pen / Touch / Pen + touch with its confirmation; `lib/digitizermode.ts`), Reset HID with its confirmation | control channel `hid` (with `digitizer`, `digitizer_mode`, `digitizer_note`), `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake`, `PUT /api/hid/digitizer` |
 | Virtual media | what is in the drive and how (CD / Flash), the mode choice for Insert, Eject, the images with size and date, Insert, Delete with a confirmation, unfinished uploads, free space, Upload with a progress bar that resumes after a dropped connection (direct connections only). Hidden without `[media] isodir`; only the reason when unavailable (`views/MediaSection.svelte`, `lib/media.ts`, [virtual-media.md](virtual-media.md)) | `GET /api/media`, `POST /api/media/insert`, `POST /api/media/eject`, `HEAD`/`PUT`/`DELETE /api/media/images/{name}` |
 | AI access | MCP pairing requests (client, address, code; what to allow, for how long; Approve, Deny), the AI clients connected with what they may do and a Disconnect each, tokens held off (Allow again), the `claude mcp add` command, the recent tool calls. Only the "off" hint without `[mcp] enabled`. A request also shows on the main screen, and "AI connected (name)" while a client has access (`views/McpSection.svelte`, `views/McpNotice.svelte`, `lib/mcp.ts`, [mcp.md](mcp.md)) | `GET /api/mcp` (every 3 s while on), `POST /api/mcp/pairing/approve`, `POST /api/mcp/pairing/deny`, `POST /api/mcp/sessions/{id}/disconnect`, `POST /api/mcp/tokens/{name}/resume` |

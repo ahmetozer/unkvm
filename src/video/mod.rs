@@ -22,6 +22,7 @@ pub mod jpeg_tap;
 pub mod m2m;
 mod pattern;
 mod pipeline;
+pub mod quality;
 mod types;
 pub mod v4l2;
 #[cfg(feature = "sw-encoder")]
@@ -75,7 +76,8 @@ pub fn open_source(kind: &str, v: &crate::config::Video) -> anyhow::Result<Box<d
             height: v.height,
             timing: v4l2::Timing::default(),
         }))),
-        "uvc" => Ok(Box::new(v4l2::UvcSource::new(v4l2::UvcConfig {
+        "uvc" => {
+            let source = v4l2::UvcSource::new(v4l2::UvcConfig {
             device: v.device.clone().into(),
             buffers: v.buffers.clamp(1, 32),
             width: v.width,
@@ -95,7 +97,12 @@ pub fn open_source(kind: &str, v: &crate::config::Video) -> anyhow::Result<Box<d
                 frame_timeout: std::time::Duration::from_secs(2),
                 ..Default::default()
             },
-        }))),
+        });
+            source
+                .quality()
+                .set_initial(v.jpeg_quality.min(u32::from(quality::MAX)) as u8);
+            Ok(Box::new(source))
+        }
         other => anyhow::bail!(
             "unknown video source {other:?} (expected \"test\", \"test-still\", \"v4l2\", \"uvc\" or \"auto\")"
         ),

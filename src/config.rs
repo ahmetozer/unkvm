@@ -160,6 +160,10 @@ pub struct Video {
     /// until it restarts. The software decoder is libjpeg-turbo with NEON
     /// SIMD (`unkvm doctor` shows whether the SIMD routines are in use).
     pub jpeg_decoder: String,
+    /// JPEG quality of the capture device's pictures, 1 to 100, where it can be set
+    /// (a V4L2 control, or an MS2130 dongle over its HID interface); 0 (default): the
+    /// device's own, left untouched.
+    pub jpeg_quality: u32,
     /// V4L2 memory-to-memory MJPEG decoder node (the Pi's is /dev/video10).
     pub jpeg_decoder_device: String,
     /// Presets offered by the web UI (`GET /api/video/settings`).
@@ -219,6 +223,7 @@ impl Default for Video {
             drop_same_frames: true,
             decode_threads: 0,
             jpeg_decoder: "auto".into(),
+            jpeg_quality: 0,
             jpeg_decoder_device: "/dev/video10".into(),
             presets: Preset::defaults(),
             mjpeg_passthrough: true,
