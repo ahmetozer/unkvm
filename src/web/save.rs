@@ -285,7 +285,9 @@ async fn save(State((st, ctrl)): State<(AppState, Control)>, _: crate::auth::Ses
         }
     }
     let failed = results.into_iter().find(|r| *r != Saved::Config);
-    if crate::state::first_failure(&st.save_warned, failed.is_none()) {
+    // Read-only is expected, not a failure to warn about.
+    let ok = !matches!(failed, Some(Saved::Failed(_)));
+    if crate::state::first_failure(&st.save_warned, ok) {
         if let Some(Saved::Failed(why)) = &failed {
             tracing::warn!("settings could not be saved ({why}); they last until restart");
         }
