@@ -15,7 +15,7 @@
   import PasteDialog from './PasteDialog.svelte';
   import SettingsPanel from './SettingsPanel.svelte';
   import HidLights from './HidLights.svelte';
-  import KeepAwakeBadge from './KeepAwakeBadge.svelte';
+  import KeepAwakeButton from './KeepAwakeButton.svelte';
   import SoundButton from './SoundButton.svelte';
   import MicButton from './MicButton.svelte';
   import type { MicState, MicView } from '../lib/mic';
@@ -34,11 +34,12 @@
   import { emptyMjpegStats, type MjpegStats } from '../lib/mjpeg';
   import { noLimits, type MjpegLimits } from '../lib/mjpegcap';
   import { loadMeasured, loadShape, resolveShape, saveMeasured, saveShape, shapedSize, shapeStatus, type ShapePref } from '../lib/shape';
-  import { BarTracker, analyse } from '../lib/bars';
-  import { grab } from '../lib/barsample';
+  import { barsOn, contentAspect } from '../lib/bars';
   import { parseCapture, type CaptureInfo } from '../lib/capturemode';
   import { getSettings } from '../lib/bandwidth';
-  import type { LinkKind } from '../lib/link';
+  import { request, type LinkKind } from '../lib/link';
+  import McpNotice from './McpNotice.svelte';
+  import { fetchMcp, type McpState } from '../lib/mcp';
 
   let {
     signOut,
@@ -63,19 +64,19 @@
   let stats = $state<VideoStats>({ ...emptyStats });
   let control = $state<ControlState>({ open: false, rttMs: null, video: null, hid: null, hidStats: null, clients: null });
   // Picture shape: per browser; the capture modes (for the assumption of Auto) come from the settings,
-  // the measured source shape from black bars in the picture (sampled once a second while Auto is on).
+  // the measured source shape from the black bars the device finds around the picture (`pointer.content`).
   const store = typeof localStorage === 'undefined' ? null : localStorage;
   let shape = $state<ShapePref>(loadShape(store));
   let measured = $state<number | null>(loadMeasured(store));
-  let barsNow = $state(false);
   let captureInfo = $state<CaptureInfo | null>(null);
-  const tracker = new BarTracker();
+  const frameNow = $derived(control.video && control.video.width > 0 ? { width: control.video.width, height: control.video.height } : null);
+  const barsNow = $derived(barsOn(control.pointer?.content, frameNow));
   const resolved = $derived(
     resolveShape(shape, {
       modes: captureInfo?.modes ?? [],
-      current: control.video && control.video.width > 0 ? { width: control.video.width, height: control.video.height } : null,
+      current: frameNow,
       measured,
-      bars: barsNow,
+      bars: shape.mode === 'auto' && barsNow !== null,
     }),
   );
   const aspect = $derived(resolved.aspect);
@@ -87,29 +88,16 @@
   function setShape(v: ShapePref) {
     shape = v;
     saveShape(store, v);
-    if (v.mode !== 'auto') barsNow = false;
   }
-  let sampledFrame = '';
-  function sampleBars() {
-    if (shape.mode !== 'auto' || document.hidden || screen.kind !== 'playing') return;
-    const src = mode.active === 'mjpeg' ? canvas : video;
-    if (!src) return;
-    const px = grab(src);
-    if (!px) return;
-    // A new capture size is a new situation: forget the bars of the old one.
-    const key = mode.active === 'mjpeg' ? `${canvas?.width}x${canvas?.height}` : `${video?.videoWidth}x${video?.videoHeight}`;
-    if (key !== sampledFrame) {
-      sampledFrame = key;
-      tracker.reset();
-      barsNow = false;
+  // Remember the source's shape whenever the device finds bars (Auto uses it in other capture modes).
+  $effect(() => {
+    if (shape.mode !== 'auto' || !barsNow) return;
+    const a = contentAspect(barsNow);
+    if (a !== measured) {
+      measured = a;
+      saveMeasured(store, a);
     }
-    const m = tracker.push(analyse(px));
-    if (m) {
-      measured = m.aspect;
-      saveMeasured(store, m.aspect);
-    }
-    barsNow = tracker.current !== null;
-  }
+  });
   // The modes are listed once the page is up and again when the capture size changes (the panel can change it).
   $effect(() => {
     void control.video?.width;
@@ -143,6 +131,22 @@
   }
   // While the panel is open nothing typed, clicked or touched goes to the remote machine.
   $effect(() => input?.setPaused(settingsOpen));
+  // AI access (MCP): asked every 3 s while it is on, so a pairing request shows at once.
+  let mcp = $state<McpState | null>(null);
+  async function refreshMcp() {
+    try {
+      mcp = await fetchMcp(request);
+    } catch {
+      /* keep the last state */
+    }
+  }
+  onMount(() => {
+    void refreshMcp();
+    const t = setInterval(() => {
+      if (mcp?.enabled !== false && !document.hidden) void refreshMcp();
+    }, 3000);
+    return () => clearInterval(t);
+  });
   let pasteText = $state<string | null>(null);
   let pasteNote = $state('');
 
@@ -194,8 +198,6 @@
       },
       style: picture!.style,
     };
-    const barTimer = setInterval(sampleBars, 1000);
-    off.push(() => clearInterval(barTimer));
     const attached = safeAttachInput({ surface: surface!, video: pic, control: s.control }, report);
     const ctl = attached.input;
     if (ctl) {
@@ -275,12 +277,13 @@
   {#if mode.notice}
     <button class="offline note notice" onclick={() => session?.dismissNotice()}>{mode.notice} <span aria-hidden="true">✕</span></button>
   {/if}
+  <McpNotice st={mcp} onOpen={() => openSettings('ai')} onChange={() => void refreshMcp()} />
   <Toolbar {status} {tone} {linkKind} onSettings={() => openSettings()}>
     {#snippet extra()}
       {#if sound}<SoundButton view={sound.view} onToggle={() => session?.toggleSound()} onExplain={() => openSettings('sound')} />{/if}
       {#if mic && mic.status && mic.status.source !== 'off'}<MicButton view={mic.view} onToggle={() => session?.toggleMic()} onExplain={() => openSettings('sound')} />{/if}
       {#if camera && camera.status && camera.status.source !== 'off'}<CameraButton view={camera.view} onToggle={() => session?.toggleCamera()} onExplain={() => openSettings('camera')} />{/if}
-      <KeepAwakeBadge {control} onOpen={() => openSettings('input')} />
+      <KeepAwakeButton {control} />
       <HidLights {control} onOpen={() => openSettings('input')} />
       {#if input}<InputButtons {input} bind:keysOpen />{/if}
     {/snippet}
@@ -316,6 +319,8 @@
       setCameraPrefs={(p) => session?.setCameraPrefs(p)}
       refreshCamera={() => session?.refreshCamera()}
       setVolume={(v) => session?.setVolume(v)}
+      {mcp}
+      refreshMcp={() => void refreshMcp()}
     />
   {/if}
   {#if pasteText !== null}<PasteDialog initial={pasteText} onSend={sendPaste} onClose={() => (pasteText = null)} />{/if}

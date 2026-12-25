@@ -156,9 +156,11 @@ describe('microphone', () => {
     const s = (p: Partial<MicState>): MicState => ({ phase: 'off', dsp: defaultDsp, effective: null, status: ready, error: null, ...p });
     expect(micView(s({})).icon).toBe('off');
     expect(micView(s({})).usable).toBe(true);
+    expect(micView(s({})).plain).toBe(true);
     const gone = micView(s({ status: { ...ready, ready: false, reason: 'USB helper not connected' } }));
     expect(gone.icon).toBe('none');
     expect(gone.usable).toBe(false);
+    expect(gone.plain).toBeFalsy();
     expect(gone.detail).toContain('USB helper not connected');
     expect(micView(s({ status: { source: 'off', why: 'not here', ready: false } })).title).toBe('No microphone on the target');
     expect(micView(s({ phase: 'live' })).title).toBe('Microphone on');

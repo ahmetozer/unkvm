@@ -27,10 +27,11 @@
 
 mod client_log;
 pub mod codec;
+mod digitizer;
 mod dispatch;
 pub mod keep_awake;
-mod paste;
-mod pointer;
+pub(crate) mod paste;
+pub mod pointer;
 pub mod wake;
 
 #[cfg(test)]
@@ -93,6 +94,8 @@ struct Inner {
     /// Pointer mode and absolute area, shared by every client (`/api/hid/pointer`).
     pointer: watch::Sender<crate::hid::PointerSettings>,
     pointer_store: pointer::Store,
+    /// Black bars around the picture, from its samples; the conclusion is `pointer.content`.
+    bars: std::sync::Mutex<crate::video::bars::Tracker>,
     /// Keep-awake (`/api/hid/keep_awake`): this device's engine, or the one that forwards to
     /// the USB helper.
     keep_awake: Arc<crate::hid::keep_awake::KeepAwake>,
@@ -149,8 +152,24 @@ impl ResetGate {
 }
 
 impl Inner {
-    /// A position of the picture, mapped into the pointer area.
+    /// A position of the picture (the page's), through the picture inside black bars when
+    /// there are any, then into the pointer area.
     fn map_abs(&self, x: i16, y: i16) -> (i16, i16) {
+        let p = *self.pointer.borrow();
+        let frame = {
+            let v = self.video.borrow();
+            (v.width, v.height)
+        };
+        let (x, y) = p.through_content(x, y, frame);
+        if p.area.is_full() {
+            return (x, y);
+        }
+        p.area.map(x, y, frame)
+    }
+
+    /// A position of the target's display (already through the bars, as the MCP tools map
+    /// their own), into the pointer area.
+    fn map_area(&self, x: i16, y: i16) -> (i16, i16) {
         let area = self.pointer.borrow().area;
         if area.is_full() {
             return (x, y);
@@ -185,25 +204,16 @@ impl Control {
             helper: watch::channel(None).0,
             pointer: watch::channel(Default::default()).0,
             pointer_store: Default::default(),
+            bars: Default::default(),
             keep_awake,
             keep_awake_store: Default::default(),
         }))
     }
 
-    /// Start with these pointer settings, saved into `config_path` on change (unless its
-    /// filesystem is read-only). Call before the control is shared.
-    pub fn with_pointer(
-        mut self,
-        settings: crate::hid::PointerSettings,
-        config_path: Option<std::path::PathBuf>,
-        read_only: crate::state::ReadOnlyCheck,
-    ) -> Self {
+    /// Start with these pointer settings. Call before the control is shared.
+    pub fn with_pointer(mut self, settings: crate::hid::PointerSettings) -> Self {
         let inner = Arc::get_mut(&mut self.0).expect("with_pointer before the control is shared");
         inner.pointer.send_replace(settings);
-        inner.keep_awake_store.config_path = config_path.clone();
-        inner.keep_awake_store.read_only = read_only.clone();
-        inner.pointer_store.config_path = config_path;
-        inner.pointer_store.read_only = read_only;
         self
     }
 
@@ -248,6 +258,36 @@ impl Control {
         *self.0.pointer.borrow()
     }
 
+    /// A look at the picture ([`crate::video::bars::watch`], an MCP screenshot): the bars in
+    /// force follow it, and every viewer hears of a change (`pointer` message). In memory only.
+    pub fn observe_bars(&self, s: crate::video::bars::Sample) {
+        let now = self
+            .0
+            .bars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(s);
+        self.0.pointer.send_if_modified(|p| {
+            if p.content == now {
+                return false;
+            }
+            match now {
+                Some(c) => tracing::info!(
+                    "video: picture {}x{} at {},{} inside black bars of {}x{}",
+                    c.area.w,
+                    c.area.h,
+                    c.area.x,
+                    c.area.y,
+                    c.width,
+                    c.height
+                ),
+                None => tracing::info!("video: no black bars around the picture"),
+            }
+            p.content = now;
+            true
+        });
+    }
+
     /// The HID backend input goes to.
     pub fn hid(&self) -> Arc<dyn HidBackend> {
         self.0.hid.clone()
@@ -283,6 +323,10 @@ pub fn routes(ctrl: Control) -> Router {
         )
         .route("/api/hid/reset", post(reset_hid))
         .route("/api/hid/wake", post(wake::wake_target))
+        .route(
+            "/api/hid/digitizer",
+            axum::routing::put(digitizer::put_digitizer),
+        )
         .route(
             "/api/hid/pointer",
             get(pointer::get_pointer).put(pointer::put_pointer),
@@ -335,6 +379,8 @@ impl Tally {
             }
             HidEvent::MouseButton { .. } => self.buttons += 1,
             HidEvent::MouseAbs { .. } | HidEvent::MouseRel { .. } => self.moves += 1,
+            // Pen and touch samples count as moves for the page.
+            HidEvent::Pen(_) | HidEvent::Touch(_) => self.moves += 1,
             HidEvent::Wheel { .. } => self.wheel += 1,
             _ => {}
         }
@@ -437,6 +483,10 @@ async fn send(sock: &mut impl Transport, m: &ServerMsg) -> bool {
 struct Held {
     keys: HashSet<Key>,
     buttons: HashSet<MouseButton>,
+    /// The pen's last sample while it is in range.
+    pen: Option<crate::hid::PenSample>,
+    /// Some finger is down.
+    touch: bool,
 }
 
 impl Held {
@@ -456,6 +506,8 @@ impl Held {
                     self.buttons.remove(&button);
                 }
             }
+            HidEvent::Pen(p) => self.pen = p.in_range().then_some(p),
+            HidEvent::Touch(f) => self.touch = f.any_down(),
             _ => {}
         }
     }
@@ -470,6 +522,13 @@ impl Held {
             button,
             down: false,
         }));
+        // The pen leaves range where it was; every finger lifts.
+        if let Some(p) = self.pen.take() {
+            out.push(HidEvent::Pen(p.out_of_range()));
+        }
+        if std::mem::take(&mut self.touch) {
+            out.push(HidEvent::Touch(crate::hid::TouchFrame::empty()));
+        }
         out
     }
 }
@@ -593,6 +652,13 @@ pub async fn serve(ctrl: Control, session: Session, mut sock: impl Transport, pe
                                     ev = HidEvent::MouseAbs { x, y };
                                     *inner.last_abs.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
                                 }
+                                // Pen and touch positions are mapped as the absolute pointer's.
+                                HidEvent::Pen(ref mut p) => (p.x, p.y) = inner.map_abs(p.x, p.y),
+                                HidEvent::Touch(ref mut f) => {
+                                    for c in f.contacts_mut() {
+                                        (c.x, c.y) = inner.map_abs(c.x, c.y);
+                                    }
+                                }
                                 _ => {}
                             }
                             // Stops a keep-awake circle (putting the pointer back) before
@@ -669,9 +735,11 @@ pub async fn serve(ctrl: Control, session: Session, mut sock: impl Transport, pe
     );
     // Release whatever this client still holds; when it was the last one, clear.
     for ev in held.release_events() {
+        inner.keep_awake.released(&ev);
         disp.push_now(ev);
     }
     if inner.clients.borrow().saturating_sub(1) == 0 {
+        inner.keep_awake.released(&HidEvent::Clear);
         disp.push_now(HidEvent::Clear);
     }
     disp.close();
@@ -713,55 +781,169 @@ async fn paste_text(
     Query(q): Query<PasteQuery>,
     text: String,
 ) -> Response {
-    let inner = &*ctrl.0;
-    let delay = Duration::from_millis(
-        q.delay_ms
-            .unwrap_or(inner.cfg.paste_delay_ms)
-            .min(PASTE_MAX_DELAY_MS),
-    );
-    let shift = Key::from_web_name("ShiftLeft").expect("key table has ShiftLeft");
-    let _one_at_a_time = inner.paste.lock().await;
-    let mut typed = 0usize;
-    let mut skipped = 0usize;
-    let mut t = Typist {
-        hid: &*inner.hid,
-        down: vec![],
-    };
-    let work = async {
-        for c in text.chars() {
-            let Some((k, sh)) = paste::us_key(c) else {
-                if c != '\r' {
-                    skipped += 1;
+    let r = ctrl
+        .type_text(&text, q.delay_ms, || session.touch(), session.closed())
+        .await;
+    Json(json!({ "typed": r.typed, "skipped": r.skipped, "aborted": r.aborted })).into_response()
+}
+
+/// What [`Control::type_text`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Typed {
+    pub typed: usize,
+    /// Characters not on a US keyboard (carriage returns are not counted).
+    pub skipped: usize,
+    /// `stop` resolved before the end.
+    pub aborted: bool,
+}
+
+impl Control {
+    /// Type `text` as US-layout key presses, one text at a time (all callers together), with
+    /// `delay_ms` (default `control.paste_delay_ms`, at most 1 s) between keys. `touch` runs after
+    /// each key; typing ends early, with every key released, when `stop` resolves (or the future
+    /// is dropped).
+    pub async fn type_text(
+        &self,
+        text: &str,
+        delay_ms: Option<u64>,
+        touch: impl Fn(),
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Typed {
+        let inner = &*self.0;
+        let delay = Duration::from_millis(
+            delay_ms
+                .unwrap_or(inner.cfg.paste_delay_ms)
+                .min(PASTE_MAX_DELAY_MS),
+        );
+        let shift = Key::from_web_name("ShiftLeft").expect("key table has ShiftLeft");
+        let _one_at_a_time = inner.paste.lock().await;
+        let mut typed = 0usize;
+        let mut skipped = 0usize;
+        let mut t = Typist {
+            hid: &*inner.hid,
+            down: vec![],
+        };
+        let work = async {
+            for c in text.chars() {
+                let Some((k, sh)) = paste::us_key(c) else {
+                    if c != '\r' {
+                        skipped += 1;
+                    }
+                    continue;
+                };
+                inner.keep_awake.user_input(None);
+                if sh {
+                    t.press(shift);
                 }
-                continue;
-            };
-            inner.keep_awake.user_input(None);
-            if sh {
-                t.press(shift);
+                t.press(k);
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                t.release(k);
+                if sh {
+                    t.release(shift);
+                }
+                typed += 1;
+                touch();
+                if delay.is_zero() {
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep(delay).await;
+                }
             }
-            t.press(k);
-            if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
-            }
-            t.release(k);
-            if sh {
-                t.release(shift);
-            }
-            typed += 1;
-            session.touch();
-            if delay.is_zero() {
-                tokio::task::yield_now().await;
-            } else {
-                tokio::time::sleep(delay).await;
-            }
+        };
+        let aborted = tokio::select! {
+            _ = work => false,
+            _ = stop => true,
+        };
+        drop(t);
+        Typed {
+            typed,
+            skipped,
+            aborted,
         }
-    };
-    let aborted = tokio::select! {
-        _ = work => false,
-        _ = session.closed() => true,
-    };
-    drop(t);
-    Json(json!({ "typed": typed, "skipped": skipped, "aborted": aborted })).into_response()
+    }
+
+    /// Press `keys` in order, hold them `hold`, release them in reverse order (a key combination
+    /// such as Ctrl+Alt+Delete). Everything pressed is released also when the future is dropped.
+    pub async fn press_combo(&self, keys: &[Key], hold: Duration) {
+        let inner = &*self.0;
+        let _one_at_a_time = inner.paste.lock().await;
+        inner.keep_awake.user_input(None);
+        let mut t = Typist {
+            hid: &*inner.hid,
+            down: vec![],
+        };
+        for &k in keys {
+            t.press(k);
+        }
+        tokio::time::sleep(hold).await;
+        for &k in keys.iter().rev() {
+            t.release(k);
+        }
+    }
+
+    /// An input event from outside a control socket (the MCP tools): an absolute position is
+    /// a position of the target's display (the caller maps through black bars itself), mapped
+    /// into the pointer area as the page's are.
+    pub fn inject(&self, mut ev: HidEvent) {
+        let inner = &*self.0;
+        if let HidEvent::MouseAbs { x, y } = ev {
+            let (x, y) = inner.map_area(x, y);
+            ev = HidEvent::MouseAbs { x, y };
+            *inner.last_abs.lock().unwrap_or_else(|e| e.into_inner()) = Some((x, y));
+        }
+        match &mut ev {
+            HidEvent::Pen(p) => (p.x, p.y) = inner.map_area(p.x, p.y),
+            HidEvent::Touch(f) => {
+                for c in f.contacts_mut() {
+                    (c.x, c.y) = inner.map_area(c.x, c.y);
+                }
+            }
+            _ => {}
+        }
+        inner.keep_awake.user_input(Some(&ev));
+        let h = &*inner.hid;
+        match ev {
+            HidEvent::Key { key, down } => h.key(key, down),
+            HidEvent::MouseButton { button, down } => h.mouse_button(button, down),
+            HidEvent::MouseAbs { x, y } => h.mouse_abs(x, y),
+            HidEvent::MouseRel { dx, dy } => h.mouse_rel(dx, dy),
+            HidEvent::Wheel { dy } => h.wheel(dy),
+            HidEvent::Pen(p) => h.pen(p),
+            HidEvent::Touch(f) => h.touch(f),
+            HidEvent::Clear => h.clear(),
+        }
+    }
+
+    /// The "wake target" action (`POST /api/hid/wake`): a Shift tap and a nudge of the pointer
+    /// that returns. The same answer as the route's.
+    pub async fn wake(&self) -> (axum::http::StatusCode, serde_json::Value) {
+        wake::run(&self.0, Instant::now()).await
+    }
+
+    /// Whether the pointer is absolute now (the page's choice, `[hid] pointer`, and what the
+    /// backend takes).
+    pub fn pointer_absolute(&self) -> bool {
+        let st = self.0.hid.state().borrow().clone();
+        self.pointer()
+            .absolute(st.mouse_absolute, st.mouse_switchable)
+    }
+
+    /// The video state the control sockets see.
+    pub fn video(&self) -> VideoState {
+        self.0.video.borrow().clone()
+    }
+
+    /// The HID backend's state now.
+    pub fn hid_state(&self) -> crate::hid::HidState {
+        self.0.hid.state().borrow().clone()
+    }
+
+    /// The USB helper's status, when functions come from one.
+    pub fn helper_status(&self) -> Option<crate::link::proto::HelperStatus> {
+        self.0.helper.borrow().clone()
+    }
 }
 
 /// Marks the reset gate free again when the request ends (also when the client goes away).

@@ -4,10 +4,8 @@
 //! `GET/PUT /api/remote/settings`: remote access switched on and off at run time, with
 //! `resume_days` and the NAT choices (`port_mapping`, `stun`). Login required (under `/api/`).
 //!
-//! Saved like the video settings (`crate::state`): applied in memory at once, then written into
-//! the config file unless its filesystem is read-only (nothing is remounted). The answer says
-//! whether it was saved (`persisted`, `persist_reason`) so the page can say "until the device
-//! restarts".
+//! Applied in memory only, like the video settings; Save in the web page (`src/web/save.rs`)
+//! writes them into the config file. `persisted` says whether the file has what is in force.
 
 use super::service::{CloseTunnelAfter, ViaTunnel};
 use super::{Remote, Unavailable};
@@ -33,19 +31,11 @@ pub struct FileValues {
     pub stun: Mode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Persist {
-    ok: bool,
-    /// "read_only", or a short reason the write failed.
-    reason: Option<String>,
-}
-
 /// Where changes are saved, and what the config file says.
 pub struct Store {
     config_path: Option<PathBuf>,
     read_only: crate::state::ReadOnlyCheck,
     file: Mutex<FileValues>,
-    last: Mutex<Persist>,
     /// `enabled` was changed by a request this run.
     touched: std::sync::atomic::AtomicBool,
     /// One request at a time: the switch and the file stay in the same order.
@@ -67,10 +57,6 @@ impl Store {
                 port_mapping: cfg.nat.port_mapping,
                 stun: cfg.nat.stun,
             }),
-            last: Mutex::new(Persist {
-                ok: true,
-                reason: None,
-            }),
             touched: Default::default(),
             put: Default::default(),
         }
@@ -88,23 +74,9 @@ impl Store {
         *self.file.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn last(&self) -> Persist {
-        self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    /// Save the values of `now` that differ from the file. Never fails: the change is in
-    /// force regardless.
-    async fn save(&self, now: FileValues) -> Persist {
+    /// Save the values of `now` that differ from `file`, the config file's.
+    async fn save(&self, file: FileValues, now: FileValues) -> crate::state::Saved {
         use toml_edit::value;
-        let file = self.file();
-        if file == now {
-            let p = Persist {
-                ok: true,
-                reason: None,
-            };
-            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = p.clone();
-            return p;
-        }
         let (cp, ro) = (self.config_path.clone(), self.read_only.clone());
         let mode = |m: Mode| if m == Mode::Auto { "auto" } else { "off" };
         let saved = tokio::task::spawn_blocking(move || {
@@ -131,32 +103,59 @@ impl Store {
         })
         .await
         .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
-        let p = match saved {
-            crate::state::Saved::Config => {
-                *self.file.lock().unwrap_or_else(|e| e.into_inner()) = now;
-                Persist {
-                    ok: true,
-                    reason: None,
-                }
-            }
-            crate::state::Saved::ReadOnly => Persist {
-                ok: false,
-                reason: Some("read_only".into()),
-            },
-            crate::state::Saved::Failed(why) => {
-                tracing::warn!(
-                    "remote settings are applied but could not be saved ({why}); they last \
-                     until restart"
-                );
-                Persist {
-                    ok: false,
-                    reason: Some(why),
-                }
-            }
-        };
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = p.clone();
-        p
+        if saved == crate::state::Saved::Config {
+            self.set_file(now);
+        }
+        saved
     }
+
+    fn set_file(&self, v: FileValues) {
+        *self.file.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    }
+}
+
+fn file_values(cfg: &crate::config::Config) -> FileValues {
+    FileValues {
+        enabled: cfg.remote.enabled,
+        resume_days: cfg.remote.resume_days,
+        port_mapping: cfg.nat.port_mapping,
+        stun: cfg.nat.stun,
+    }
+}
+
+/// The keys whose value in force differs from the config file (`cfg`, read just now):
+/// `(key, file's, in force)`.
+pub(crate) fn unsaved(
+    r: &Remote,
+    cfg: &crate::config::Config,
+) -> Vec<(&'static str, Value, Value)> {
+    let file = file_values(cfg);
+    r.store.set_file(file);
+    let now = current(r);
+    let mode = |m: Mode| json!(if m == Mode::Auto { "auto" } else { "off" });
+    [
+        ("remote.enabled", json!(file.enabled), json!(now.enabled)),
+        (
+            "remote.resume_days",
+            json!(file.resume_days),
+            json!(now.resume_days),
+        ),
+        (
+            "nat.port_mapping",
+            mode(file.port_mapping),
+            mode(now.port_mapping),
+        ),
+        ("nat.stun", mode(file.stun), mode(now.stun)),
+    ]
+    .into_iter()
+    .filter(|(_, a, b)| a != b)
+    .collect()
+}
+
+/// Write the values in force into the config file.
+pub(crate) async fn save(r: &Remote, cfg: &crate::config::Config) -> crate::state::Saved {
+    let _one = r.store.put.lock().await;
+    r.store.save(file_values(cfg), current(r)).await
 }
 
 /// The values in force now.
@@ -182,7 +181,6 @@ fn current(r: &Remote) -> FileValues {
 async fn view(r: &Remote, via_tunnel: bool) -> Value {
     let now = current(r);
     let file = r.store.file();
-    let last = r.store.last();
     let available = r.available();
     let touched = r.store.touched.load(std::sync::atomic::Ordering::Relaxed);
     let tunnels = match &r.webrtc {
@@ -200,8 +198,7 @@ async fn view(r: &Remote, via_tunnel: bool) -> Value {
         "port_mapping": mode(now.port_mapping),
         "stun": mode(now.stun),
         "nat_always_on": r.nat.as_ref().is_some_and(|n| n.config().enabled),
-        "persisted": last.ok,
-        "persist_reason": last.reason,
+        "persisted": now == file,
         "via_tunnel": via_tunnel,
         "tunnels": tunnels,
     })
@@ -307,7 +304,6 @@ pub async fn put_settings(
             .store(true, std::sync::atomic::Ordering::Relaxed);
         tracing::info!("remote: remote access turned off {who}");
     }
-    r.store.save(current(&r)).await;
     let mut v = view(&r, tunnel.is_some()).await;
     if turn_off && tunnel.is_some() {
         v["closing_tunnel"] = json!(true);

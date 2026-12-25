@@ -5,6 +5,7 @@
 // Public API for tasks that are not wired up yet (web input, USB gadget).
 #![allow(dead_code)]
 
+pub mod digitizer;
 pub mod keep_awake;
 mod keymap;
 pub mod mcu;
@@ -13,6 +14,7 @@ pub mod otg;
 pub mod pointer;
 pub mod route;
 
+pub use digitizer::{DigitizerCaps, DigitizerMode, PenSample, TouchFrame};
 pub use keymap::Key;
 pub use mock::MockHid;
 pub use otg::{OtgConfig, OtgHid};
@@ -37,11 +39,29 @@ pub enum MouseButton {
 /// One input event, as accepted by [`HidBackend`] and recorded by [`MockHid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HidEvent {
-    Key { key: Key, down: bool },
-    MouseButton { button: MouseButton, down: bool },
-    MouseAbs { x: i16, y: i16 },
-    MouseRel { dx: i8, dy: i8 },
-    Wheel { dy: i8 },
+    Key {
+        key: Key,
+        down: bool,
+    },
+    MouseButton {
+        button: MouseButton,
+        down: bool,
+    },
+    MouseAbs {
+        x: i16,
+        y: i16,
+    },
+    MouseRel {
+        dx: i8,
+        dy: i8,
+    },
+    Wheel {
+        dy: i8,
+    },
+    /// A pen sample (docs/digitizer.md).
+    Pen(PenSample),
+    /// A touch frame: every finger down, plus those lifted since the last frame.
+    Touch(TouchFrame),
     Clear,
 }
 
@@ -62,6 +82,16 @@ pub fn merge(back: &mut HidEvent, ev: HidEvent) -> bool {
                 }
                 _ => false,
             }
+        }
+        // Pen and touch: only moves merge (the newest wins); a tip, button or range change, or
+        // a finger down or up, is kept.
+        (HidEvent::Pen(p), HidEvent::Pen(n)) if p.flags == n.flags => {
+            *p = n;
+            true
+        }
+        (HidEvent::Touch(t), HidEvent::Touch(n)) if t.same_shape(&n) && t.any_down() => {
+            *t = n;
+            true
         }
         (HidEvent::Wheel { dy }, HidEvent::Wheel { dy: a }) => match dy.checked_add(a) {
             Some(s) if s != i8::MIN => {
@@ -120,6 +150,20 @@ pub struct HidState {
     /// gadget has both pointers), so the page may drive either (`[hid] pointer`).
     #[serde(default)]
     pub mouse_switchable: bool,
+    /// The pen and touch digitizer the pointer's device has (docs/digitizer.md); `null`: none.
+    /// Absent from an older unkvm's state, which has none.
+    #[serde(default)]
+    pub digitizer: Option<DigitizerCaps>,
+    /// The digitizer mode in force when it can be changed at run time (the USB gadget); `None`:
+    /// it cannot be set here.
+    #[serde(default)]
+    pub digitizer_mode: Option<DigitizerMode>,
+    /// The mode in the config file of the instance with the gadget (unsaved changes).
+    #[serde(default)]
+    pub digitizer_saved: Option<DigitizerMode>,
+    /// Why the mode cannot be changed now; `None`: it can (when `digitizer_mode` is set).
+    #[serde(default)]
+    pub digitizer_note: Option<String>,
 }
 
 impl HidState {
@@ -135,6 +179,10 @@ impl HidState {
             mouse_output: None,
             connected: None,
             mouse_switchable: false,
+            digitizer: None,
+            digitizer_mode: None,
+            digitizer_saved: None,
+            digitizer_note: None,
         }
     }
 }
@@ -324,6 +372,35 @@ pub trait HidBackend: Send + Sync {
     fn mouse_rel(&self, dx: i8, dy: i8);
     /// Vertical wheel; -128 is treated as -127.
     fn wheel(&self, dy: i8);
+    /// A pen sample (position as [`HidBackend::mouse_abs`]). Ignored by a backend without a
+    /// pen digitizer ([`HidState::digitizer`]).
+    fn pen(&self, s: PenSample) {
+        let _ = s;
+    }
+    /// A touch frame (positions as [`HidBackend::mouse_abs`], ids the page's). Ignored by a
+    /// backend without a touchscreen.
+    fn touch(&self, f: TouchFrame) {
+        let _ = f;
+    }
+    /// Switch the digitizer function to `mode` at run time (the target sees a re-plug); the
+    /// receiver completes with what was done. The USB gadget and a helper with one can.
+    fn set_digitizer(&self, mode: DigitizerMode) -> Result<ResetDone, ResetError> {
+        let _ = mode;
+        Err(ResetError::Unsupported(
+            "This HID backend has no pen & touch digitizer to change".into(),
+        ))
+    }
+    /// The digitizer mode `mode` was written into the config file of the instance with the
+    /// gadget (`HidState::digitizer_saved`).
+    fn digitizer_saved(&self, mode: DigitizerMode) {
+        let _ = mode;
+    }
+    /// When the gadget is the helper's: ask it to write `mode` into its config file (the
+    /// receiver completes once written). `None`: the gadget is this instance's.
+    fn save_digitizer_remote(&self, mode: DigitizerMode) -> Option<ResetDone> {
+        let _ = mode;
+        None
+    }
     /// Release every key and button. Call when the last client disconnects.
     fn clear(&self);
     /// Subscribe to state changes (online, LEDs, mouse mode).
@@ -427,6 +504,11 @@ pub struct HidConfig {
     /// displays whose absolute range spans them all, e.g. `[50, 0, 50, 100]` when the captured
     /// display is the right one of two equal displays side by side.
     pub pointer_area: [f64; 4],
+    /// `"auto"`: when the picture has black bars around it (a tablet mirrored into a wider
+    /// capture mode), the pointer is mapped through the picture inside them, found on the
+    /// server; `"off"`: the whole frame is the target's screen. Changed at run time in Settings
+    /// > Input (`PUT /api/hid/pointer`).
+    pub pointer_bars: pointer::BarsMode,
     /// Keep-awake (`[hid.keep_awake]`): a tiny pointer circle while nobody gives input, so the
     /// target never sleeps. Changed at run time in Settings > Input (`PUT /api/hid/keep_awake`).
     pub keep_awake: keep_awake::Settings,
@@ -459,6 +541,7 @@ impl Default for HidConfig {
             power_detect_pull_down: false,
             pointer: Default::default(),
             pointer_area: [0.0, 0.0, 100.0, 100.0],
+            pointer_bars: Default::default(),
             keep_awake: Default::default(),
             otg: OtgConfig::default(),
             spi: Default::default(),
@@ -476,7 +559,7 @@ pub fn create(cfg: &HidConfig) -> anyhow::Result<Arc<dyn HidBackend>> {
     match kind {
         HidBackendKind::Mock | HidBackendKind::Auto => {
             tracing::info!("hid: using mock backend");
-            Ok(Arc::new(MockHid::new()))
+            Ok(Arc::new(MockHid::with_digitizer(cfg.otg.digitizer)))
         }
         HidBackendKind::McuSerial => {
             anyhow::ensure!(

@@ -6,7 +6,8 @@
 //!
 //! Layout: gadget `[hid.otg] name` (default `unkvm`), config `c.1`, `hid.usb0` boot keyboard,
 //! `hid.usb1` absolute pointer, `hid.usb2` relative (boot) pointer; optionally the microphone,
-//! the camera and the virtual media drive (`mass_storage.usb0`). All paths are under
+//! the camera, the virtual media drive (`mass_storage.usb0`) and the pen and touch digitizer
+//! (`hid.usb3`). All paths are under
 //! configurable roots so tests can use a temporary directory.
 //!
 //! Ownership: a gadget directory is unkvm's when its configuration string is [`CONFIG_MARK`].
@@ -28,6 +29,8 @@ const LANG: &str = "strings/0x409";
 pub const KEYBOARD_FUNC: &str = "hid.usb0";
 pub const POINTER_ABS_FUNC: &str = "hid.usb1";
 pub const POINTER_REL_FUNC: &str = "hid.usb2";
+/// The pen and touch digitizer (`[hid.otg] digitizer`, docs/digitizer.md).
+pub const DIGITIZER_FUNC: &str = "hid.usb3";
 /// The microphone: a UAC2 function that only sends to the host (docs/microphone.md).
 pub const MIC_FUNC: &str = "uac2.usb0";
 /// The camera: a UVC function with one MJPEG format (docs/camera.md).
@@ -50,7 +53,7 @@ pub struct HidFunction {
     pub protocol: u8,
     pub subclass: u8,
     pub report_length: usize,
-    pub report_desc: &'static [u8],
+    pub report_desc: std::borrow::Cow<'static, [u8]>,
 }
 
 /// A UAC2 microphone: 48 kHz, 16-bit, one channel, towards the host only.
@@ -166,7 +169,24 @@ pub fn spec(cfg: &OtgConfig) -> Spec {
             name: MEDIA_FUNC,
         }));
     }
+    // Last, so the other functions keep their interface numbers (a host keeps its drivers).
+    if cfg.digitizer != crate::hid::DigitizerMode::Off {
+        s.functions
+            .push(Function::Hid(digitizer_function(cfg.digitizer)));
+    }
     s
+}
+
+/// The digitizer function for `mode` (not off).
+fn digitizer_function(mode: crate::hid::DigitizerMode) -> HidFunction {
+    let (desc, len) = d::digitizer(mode.pen(), mode.touch());
+    HidFunction {
+        name: DIGITIZER_FUNC,
+        protocol: d::DIGITIZER_PROTOCOL,
+        subclass: d::DIGITIZER_SUBCLASS,
+        report_length: len,
+        report_desc: desc.into(),
+    }
 }
 
 fn hid_spec() -> Spec {
@@ -177,21 +197,21 @@ fn hid_spec() -> Spec {
                 protocol: d::KEYBOARD_PROTOCOL,
                 subclass: d::KEYBOARD_SUBCLASS,
                 report_length: d::KEYBOARD_REPORT_LEN,
-                report_desc: d::KEYBOARD,
+                report_desc: d::KEYBOARD.into(),
             }),
             Function::Hid(HidFunction {
                 name: POINTER_ABS_FUNC,
                 protocol: d::POINTER_ABS_PROTOCOL,
                 subclass: d::POINTER_ABS_SUBCLASS,
                 report_length: d::POINTER_ABS_REPORT_LEN,
-                report_desc: d::POINTER_ABS,
+                report_desc: d::POINTER_ABS.into(),
             }),
             Function::Hid(HidFunction {
                 name: POINTER_REL_FUNC,
                 protocol: d::POINTER_REL_PROTOCOL,
                 subclass: d::POINTER_REL_SUBCLASS,
                 report_length: d::POINTER_REL_REPORT_LEN,
-                report_desc: d::POINTER_REL,
+                report_desc: d::POINTER_REL.into(),
             }),
         ],
         device_class: None,
@@ -217,6 +237,10 @@ pub struct Gadget {
     camera: Option<Result<(), String>>,
     /// The virtual media drive, as the microphone.
     media: Option<Result<(), String>>,
+    /// The pen and touch digitizer, as the microphone.
+    digitizer: Option<Result<(), String>>,
+    /// Its `/dev/hidgN`, once resolved.
+    digitizer_dev: PathBuf,
     /// The camera's frames in the kernel's `bFrameIndex` order.
     camera_frames: Vec<crate::camera::FrameSpec>,
     /// The UDC it is bound to.
@@ -439,7 +463,7 @@ impl Gadget {
         // built again without one of them (camera first, then microphone, then media), then
         // without two, and so on down to HID only. A failed one removed itself when dropped.
         // Each function left out keeps the error of the last attempt that had it.
-        let optional: Vec<&str> = [CAMERA_FUNC, MIC_FUNC, MEDIA_FUNC]
+        let optional: Vec<&str> = [CAMERA_FUNC, MIC_FUNC, MEDIA_FUNC, DIGITIZER_FUNC]
             .into_iter()
             .filter(|f| has(&want, f))
             .collect();
@@ -493,6 +517,7 @@ impl Gadget {
         g.microphone = result(MIC_FUNC);
         g.camera = result(CAMERA_FUNC);
         g.media = result(MEDIA_FUNC);
+        g.digitizer = result(DIGITIZER_FUNC);
         g.resolve(cfg)?;
         Ok(g)
     }
@@ -513,6 +538,14 @@ impl Gadget {
         self.media
             .clone()
             .map(|r| r.map(|()| self.path.join("functions").join(MEDIA_FUNC).join(MEDIA_LUN)))
+    }
+
+    /// The pen and touch digitizer: bound (`Ok`, its device node), failed (why), or not asked
+    /// for.
+    pub fn digitizer(&self) -> Option<Result<PathBuf, String>> {
+        self.digitizer
+            .clone()
+            .map(|r| r.map(|()| self.digitizer_dev.clone()))
     }
 
     /// The camera's frames in `bFrameIndex` order (empty without a camera function).
@@ -543,6 +576,8 @@ impl Gadget {
             microphone: None,
             camera: None,
             media: None,
+            digitizer: None,
+            digitizer_dev: PathBuf::new(),
             camera_frames: Vec::new(),
             udc: String::new(),
             mkdir,
@@ -629,7 +664,7 @@ impl Gadget {
         write(&f.join("protocol"), h.protocol.to_string())?;
         write(&f.join("subclass"), h.subclass.to_string())?;
         write(&f.join("report_length"), h.report_length.to_string())?;
-        write(&f.join("report_desc"), h.report_desc)?;
+        write(&f.join("report_desc"), &h.report_desc)?;
         Ok(wakeup)
     }
 
@@ -837,6 +872,109 @@ impl Gadget {
         Ok(())
     }
 
+    /// Change the digitizer function at run time: unbind from the UDC, remove the function,
+    /// make it again in `mode` (none for off), bind again. The other functions and their
+    /// `/dev/hidgN` stay; the caller has closed the old digitizer node. The new node, or `None`
+    /// for off. When the new function cannot be made the gadget is bound again without it and
+    /// the error returned; it fails only when it cannot be bound again at all.
+    pub fn set_digitizer(
+        &mut self,
+        mode: crate::hid::DigitizerMode,
+        dev_root: &Path,
+    ) -> Result<Option<PathBuf>> {
+        if !self.live || self.udc.is_empty() {
+            bail!("the gadget is not bound to a UDC");
+        }
+        let udc_file = self.path.join("UDC");
+        tracing::warn!(
+            "hid/otg: digitizer {}: unbinding {} from UDC {}",
+            mode.name(),
+            self.path.display(),
+            self.udc
+        );
+        fs::write(&udc_file, "\n").with_context(|| format!("unbinding from UDC {}", self.udc))?;
+        let made = self.remake_digitizer(mode, dev_root);
+        if made.is_err() {
+            // Leave nothing half made: the gadget goes back without the digitizer.
+            let _ = self.remove_digitizer();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(&udc_file, &self.udc)
+            .with_context(|| format!("binding to UDC {} again", self.udc))?;
+        tracing::info!(
+            "hid/otg: digitizer {}: bound to UDC {} again",
+            mode.name(),
+            self.udc
+        );
+        match made {
+            Ok(node) => {
+                self.digitizer = node.as_ref().map(|_| Ok(()));
+                self.digitizer_dev = node.clone().unwrap_or_default();
+                Ok(node)
+            }
+            Err(e) => {
+                self.digitizer = Some(Err(format!("{e:#}")));
+                self.digitizer_dev = PathBuf::new();
+                Err(e)
+            }
+        }
+    }
+
+    /// The camera could not be served again after a re-plug (the whole gadget stays off the bus
+    /// without it): unbind, remove the UVC function, bind again, so keyboard and mouse work.
+    pub fn drop_camera(&mut self, why: &str) -> Result<()> {
+        if !self.live || self.udc.is_empty() {
+            bail!("the gadget is not bound to a UDC");
+        }
+        let udc_file = self.path.join("UDC");
+        tracing::warn!("hid/otg: removing the camera function from the gadget: {why}");
+        fs::write(&udc_file, "\n").with_context(|| format!("unbinding from UDC {}", self.udc))?;
+        let link = self.path.join(PROFILE).join(CAMERA_FUNC);
+        let removed = (|| -> Result<()> {
+            if link.symlink_metadata().is_ok() {
+                fs::remove_file(&link).with_context(|| format!("removing {}", link.display()))?;
+            }
+            let f = self.path.join("functions").join(CAMERA_FUNC);
+            remove_uvc(&f)?;
+            rmdir(&f)
+        })();
+        self.spec.functions.retain(|f| f.name() != CAMERA_FUNC);
+        self.camera = Some(Err(why.to_owned()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(&udc_file, &self.udc)
+            .with_context(|| format!("binding to UDC {} again", self.udc))?;
+        removed
+    }
+
+    fn remove_digitizer(&mut self) -> Result<()> {
+        let link = self.path.join(PROFILE).join(DIGITIZER_FUNC);
+        if link.symlink_metadata().is_ok() {
+            fs::remove_file(&link).with_context(|| format!("removing {}", link.display()))?;
+        }
+        rmdir(&self.path.join("functions").join(DIGITIZER_FUNC))?;
+        self.spec.functions.retain(|f| f.name() != DIGITIZER_FUNC);
+        Ok(())
+    }
+
+    fn remake_digitizer(
+        &mut self,
+        mode: crate::hid::DigitizerMode,
+        dev_root: &Path,
+    ) -> Result<Option<PathBuf>> {
+        self.remove_digitizer()?;
+        if mode == crate::hid::DigitizerMode::Off {
+            return Ok(None);
+        }
+        let h = digitizer_function(mode);
+        self.add_hid(&h, self.remote_wakeup)?;
+        let src = self.path.join("functions").join(DIGITIZER_FUNC);
+        let profile = self.path.join(PROFILE);
+        std::os::unix::fs::symlink(&src, profile.join(DIGITIZER_FUNC))
+            .with_context(|| format!("symlink {DIGITIZER_FUNC} into {}", profile.display()))?;
+        self.spec.functions.push(Function::Hid(h));
+        Ok(Some(hidg_node(dev_root, &src)?))
+    }
+
     fn resolve(&mut self, cfg: &OtgConfig) -> Result<()> {
         let funcs = self.path.join("functions");
         if self.keyboard_dev.as_os_str().is_empty() {
@@ -847,6 +985,12 @@ impl Gadget {
         }
         if self.pointer_rel_dev.as_os_str().is_empty() {
             self.pointer_rel_dev = hidg_node(&cfg.dev_root, &funcs.join(POINTER_REL_FUNC))?;
+        }
+        if matches!(self.digitizer, Some(Ok(()))) {
+            match hidg_node(&cfg.dev_root, &funcs.join(DIGITIZER_FUNC)) {
+                Ok(p) => self.digitizer_dev = p,
+                Err(e) => self.digitizer = Some(Err(format!("{e:#}"))),
+            }
         }
         Ok(())
     }
@@ -996,6 +1140,7 @@ fn function_what(f: &str) -> &'static str {
         CAMERA_FUNC => "the camera",
         MIC_FUNC => "the microphone",
         MEDIA_FUNC => "the virtual media drive",
+        DIGITIZER_FUNC => "the pen and touch digitizer",
         _ => "a function",
     }
 }

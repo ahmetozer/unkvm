@@ -43,6 +43,19 @@ export const Tuning = {
    */
   TOUCH_STALE_MS: 1500,
 
+  // --- Pen and touchscreen (digitizer) ---
+  /** The control socket counts as backlogged with more than this waiting; then pen and touch moves merge. */
+  DIGI_BACKLOG_BYTES: 2048,
+  /** ...and is looked at again this often. */
+  DIGI_BACKLOG_RETRY_MS: 8,
+  /** Palm rejection: fingers stay ignored this long after the pen leaves range. */
+  PALM_GRACE_MS: 300,
+  /**
+   * Palm rejection: a pen in range that sends nothing for this long counts as gone (its leave was
+   * lost), so touch cannot stay blocked for good.
+   */
+  PALM_PEN_STALE_MS: 5000,
+
   // --- View (zoom) ---
   ZOOM_MAX: 6,
   ZOOM_MIN: 1,
@@ -64,6 +77,8 @@ export const Tuning = {
 } as const;
 
 export type TouchMode = 'touchpad' | 'direct';
+/** What the user can choose for touch: a mouse emulation, or real touch on the target's digitizer. */
+export type TouchChoice = TouchMode | 'touchscreen';
 
 /** Phones default to the touchpad, anything with a larger short side (tablets) to direct. */
 export function defaultTouchMode(shortSideCssPx: number): TouchMode {

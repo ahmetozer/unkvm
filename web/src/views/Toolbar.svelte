@@ -145,6 +145,13 @@
   }
   button:hover { background: var(--panel-2); color: var(--text); }
   svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  /* A phone: eight buttons must fit beside the status light. */
+  @media (max-width: 480px) {
+    .bar { padding-left: 8px; gap: 0; }
+    .bar :global(button) { width: 36px; }
+    .link { flex: 0 1 auto; min-width: 0; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; }
+    .status { flex: 0 100 auto; }
+  }
   .grip {
     position: absolute;
     top: calc(4px + var(--sat));

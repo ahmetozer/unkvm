@@ -101,12 +101,7 @@ export async function putSettings(request: Req, patch: SettingsPatch): Promise<P
 /** What is said about keeping the setting after a restart; "" when the config file agrees. */
 export function persistNote(s: RemoteSettings): string {
   if (s.enabled === s.configEnabled) return '';
-  const hint = `To keep it ${s.enabled ? 'on' : 'off'} after a restart, set [remote] enabled = ${s.enabled} in the config file.`;
-  const lead = s.enabled ? 'On until the device restarts.' : 'Off until the device restarts.';
-  if (!s.persisted && s.persistReason && s.persistReason !== 'read_only') {
-    return `${lead} It could not be saved (${s.persistReason}). ${hint}`;
-  }
-  return `${lead} ${hint}`;
+  return `${s.enabled ? 'On' : 'Off'} until the device restarts. Press Save to keep it.`;
 }
 
 /** The one-time explanation before turning it on. */

@@ -10,14 +10,14 @@
 //! (its pong gives the round trip; the helper's watchdog releases everything when they stop).
 
 use super::proto::{
-    FunctionsStatus, Health, Hello, HelperStatus, LinkMsg, ResetResult, FEATURE_HID_RESET,
-    FEATURE_KEEP_AWAKE,
+    FunctionsStatus, Health, Hello, HelperStatus, LinkMsg, ResetResult, FEATURE_DIGITIZER,
+    FEATURE_HID_RESET, FEATURE_KEEP_AWAKE,
 };
 use crate::control::codec::{self, ClientMsg};
 use crate::hid::keep_awake::{KeepAwake, Remote};
 use crate::hid::{
-    merge, HidBackend, HidEvent, HidState, HidStats, Key, MouseButton, ResetDone, ResetError,
-    ResetLevel,
+    merge, HidBackend, HidEvent, HidState, HidStats, Key, MouseButton, PenSample, ResetDone,
+    ResetError, ResetLevel, TouchFrame,
 };
 use crate::webrtc::tunnel::{STREAM_LINK, STREAM_LINK_CONTROL, STREAM_LINK_MEDIA, STREAM_LINK_MIC};
 use crate::webrtc::{TunnelConn, TunnelEvent, TunnelOut};
@@ -48,6 +48,10 @@ pub const NOT_CONNECTED: &str = "USB helper not connected";
 /// comes within ~11 s: the helper bounds its own wait).
 pub const RESET_ANSWER_TIMEOUT: Duration = Duration::from_secs(13);
 
+/// A digitizer switch or save sent to the helper is given up after this long (the helper's
+/// switch waits up to ~9 s for its host).
+pub const DIGITIZER_ANSWER_TIMEOUT: Duration = Duration::from_secs(25);
+
 /// A reset waiting for the helper's answer.
 type ResetWaiter = tokio::sync::oneshot::Sender<Result<String, ResetError>>;
 
@@ -63,6 +67,10 @@ struct Queue {
     version: Option<String>,
     /// Resets to send on `link`.
     resets: VecDeque<(u64, ResetLevel)>,
+    /// The helper's hello lists [`FEATURE_DIGITIZER`].
+    can_digitizer: bool,
+    /// Other requests to send on `link` (digitizer switch and save), answered like resets.
+    requests: VecDeque<LinkMsg>,
     /// Resets sent, waiting for `hid_reset_result`.
     pending: HashMap<u64, ResetWaiter>,
     next_reset: u64,
@@ -96,6 +104,8 @@ impl LinkHid {
                     can_reset: false,
                     version: None,
                     resets: VecDeque::new(),
+                    can_digitizer: false,
+                    requests: VecDeque::new(),
                     pending: HashMap::new(),
                     next_reset: 0,
                 }),
@@ -154,10 +164,12 @@ impl LinkHid {
         q.up = up;
         q.events.clear();
         q.resets.clear();
+        q.requests.clear();
         q.pending.clear();
         if !up {
             q.helper = HidState::offline();
             q.can_reset = false;
+            q.can_digitizer = false;
         }
         self.publish(&q);
     }
@@ -172,6 +184,67 @@ impl LinkHid {
     /// The next reset to send on `link`.
     fn take_reset(&self) -> Option<(u64, ResetLevel)> {
         self.lock().resets.pop_front()
+    }
+
+    /// What the helper's hello said about the digitizer requests.
+    fn set_helper_digitizer(&self, can: bool) {
+        self.lock().can_digitizer = can;
+    }
+
+    /// The next digitizer request to send on `link`.
+    fn take_request(&self) -> Option<LinkMsg> {
+        self.lock().requests.pop_front()
+    }
+
+    /// Queue a request (`make` gets its id) answered by a `digitizer_result`.
+    fn request(
+        &self,
+        make: impl FnOnce(u64) -> LinkMsg,
+        what: &str,
+    ) -> Result<ResetDone, ResetError> {
+        let (htx, hrx) = tokio::sync::oneshot::channel();
+        let id = {
+            let mut q = self.lock();
+            if !q.up {
+                return Err(ResetError::HelperNotConnected);
+            }
+            if !q.can_digitizer {
+                return Err(ResetError::HelperUnsupported(format!(
+                    "The USB helper runs unkvm {}, which cannot change pen & touch over the link; \
+                     update unkvm on the helper",
+                    q.version.as_deref().unwrap_or("?")
+                )));
+            }
+            q.next_reset += 1;
+            let id = q.next_reset;
+            q.pending.insert(id, htx);
+            q.requests.push_back(make(id));
+            id
+        };
+        self.sh.wake.notify_one();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let sh = self.sh.clone();
+        let what = what.to_owned();
+        tokio::spawn(async move {
+            let r = match tokio::time::timeout(DIGITIZER_ANSWER_TIMEOUT, hrx).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) => Err(ResetError::Failed(format!(
+                    "The USB helper disconnected before it answered ({what})"
+                ))),
+                Err(_) => {
+                    sh.q.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pending
+                        .remove(&id);
+                    Err(ResetError::Failed(format!(
+                        "The USB helper did not answer within {} s ({what})",
+                        DIGITIZER_ANSWER_TIMEOUT.as_secs()
+                    )))
+                }
+            };
+            let _ = tx.send(r);
+        });
+        Ok(rx)
     }
 
     /// The helper's answer to a reset.
@@ -189,6 +262,12 @@ impl LinkHid {
         let mut q = self.lock();
         q.helper = s;
         self.publish(&q);
+    }
+
+    /// The connected helper's digitizer, from its last `hid` message.
+    fn helper_digitizer(&self) -> Option<crate::hid::DigitizerCaps> {
+        let q = self.lock();
+        q.helper.digitizer.filter(|_| q.up)
     }
 
     fn take(&self) -> Option<HidEvent> {
@@ -215,6 +294,34 @@ impl HidBackend for LinkHid {
     }
     fn wheel(&self, dy: i8) {
         self.push(HidEvent::Wheel { dy });
+    }
+    /// Only to a helper whose state lists a pen (an older helper's has no `digitizer`).
+    fn pen(&self, s: PenSample) {
+        if self.helper_digitizer().is_some_and(|d| d.pen) {
+            self.push(HidEvent::Pen(s));
+        }
+    }
+    /// Only to a helper whose state lists a touchscreen.
+    fn touch(&self, f: TouchFrame) {
+        if self.helper_digitizer().is_some_and(|d| d.touch) {
+            self.push(HidEvent::Touch(f));
+        }
+    }
+    fn set_digitizer(&self, mode: crate::hid::DigitizerMode) -> Result<ResetDone, ResetError> {
+        self.request(|id| LinkMsg::Digitizer { id, mode }, "pen & touch")
+    }
+    fn save_digitizer_remote(&self, mode: crate::hid::DigitizerMode) -> Option<ResetDone> {
+        Some(
+            self.request(
+                |id| LinkMsg::DigitizerSave { id, mode },
+                "saving pen & touch",
+            )
+            .unwrap_or_else(|e| {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let _ = tx.send(Err(e));
+                rx
+            }),
+        )
     }
     /// Release-all over the link (the last viewer left).
     fn clear(&self) {
@@ -310,6 +417,8 @@ fn encode(ev: HidEvent) -> Vec<u8> {
         HidEvent::MouseAbs { x, y } => ClientMsg::Abs { x, y },
         HidEvent::MouseRel { dx, dy } => ClientMsg::Rel(vec![(dx, dy)]),
         HidEvent::Wheel { dy } => ClientMsg::Wheel(dy),
+        HidEvent::Pen(s) => ClientMsg::Pen(vec![s]),
+        HidEvent::Touch(f) => ClientMsg::Touch(f),
         HidEvent::Clear => ClientMsg::ReleaseAll,
     })
 }
@@ -839,6 +948,10 @@ impl LinkPrimary {
             );
             out.send(STREAM_LINK, false, m.to_json().into_bytes()).await;
         }
+        while let Some(m) = self.hid.take_request() {
+            tracing::info!("link: asking the helper: {}", m.to_json());
+            out.send(STREAM_LINK, false, m.to_json().into_bytes()).await;
+        }
         loop {
             if out.pressure().outbound.load(Ordering::Acquire) > SEND_WINDOW {
                 return self.hid.queued() > 0;
@@ -913,11 +1026,19 @@ impl LinkPrimary {
                         .as_ref()
                         .is_some_and(|f| f.iter().any(|f| f == FEATURE_HID_RESET)),
                 );
+                self.hid.set_helper_digitizer(
+                    h.features
+                        .as_ref()
+                        .is_some_and(|f| f.iter().any(|f| f == FEATURE_DIGITIZER)),
+                );
                 *hello = Some(h);
             }
-            LinkMsg::HidResetResult(r) => self.hid.on_reset_result(r),
+            LinkMsg::HidResetResult(r) | LinkMsg::DigitizerResult(r) => self.hid.on_reset_result(r),
             // Primary to helper only.
-            LinkMsg::HidReset { .. } | LinkMsg::KeepAwake(_) => {}
+            LinkMsg::HidReset { .. }
+            | LinkMsg::KeepAwake(_)
+            | LinkMsg::Digitizer { .. }
+            | LinkMsg::DigitizerSave { .. } => {}
             LinkMsg::Health(h) => {
                 self.inner().health = Some(*h);
             }

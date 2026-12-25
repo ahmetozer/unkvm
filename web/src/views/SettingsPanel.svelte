@@ -7,6 +7,13 @@
   // a full-screen sheet on a phone (fixed header, scrolling body), a side drawer on a tablet or
   // desktop that leaves the video visible. While it is open no input goes to the remote machine
   // (Main pauses the input layer). Closes with the close button, Escape or a tap on the backdrop.
+  //
+  // What is in the open and what is not: a control someone changes stays in the open, one line
+  // high where it fits (label, "?", control). Live figures, device details and set-once network
+  // or timing numbers are behind one closed line per section (views/Fold.svelte) that shows the
+  // one figure worth a glance. A sentence that only repeats a control's state is not shown; a
+  // problem always is. Sections are in the order of use: what is tuned daily first, diagnostics
+  // (video processing, USB helper, about) last.
   import { onMount } from 'svelte';
   import { emptyView, getFullStats, getSettings, putSettings, viewFromStats, type Settings } from '../lib/bandwidth';
   import { clientId } from '../lib/player';
@@ -22,6 +29,7 @@
     type JpegChoice,
   } from '../lib/processing';
   import { closeOpenHelp } from '../lib/helptip';
+  import { loadUnsaved, saveSettings, unsavedText, type Unsaved } from '../lib/save';
   import { applyChange, FOCUSABLE, panelKey, sectionTitle, tabTarget, type SectionId } from '../lib/settingspanel';
   import type { InputController } from '../lib/input';
   import type { ControlState } from '../lib/control';
@@ -45,6 +53,8 @@
   import RemoteSection from './RemoteSection.svelte';
   import MediaSection from './MediaSection.svelte';
   import { loadMedia, mediaSectionShown, type MediaStatus } from '../lib/media';
+  import McpSection from './McpSection.svelte';
+  import type { McpState } from '../lib/mcp';
   import { remoteInfo, forget, readInfo } from '../lib/remote/keeper';
   import { revokeAll } from '../lib/remote/resume';
   import { remoteKv, request, tunnelled, type LinkKind } from '../lib/link';
@@ -82,6 +92,8 @@
     refreshCamera = () => {},
     setVolume = () => {},
     initialMedia = null,
+    mcp = null,
+    refreshMcp = () => {},
   }: {
     onClose: () => void;
     /** Scroll to this section when the panel opens. */
@@ -125,6 +137,9 @@
     setVolume?: (v: number) => void;
     /** Virtual media's status to start from (tests); fetched when the panel opens. */
     initialMedia?: MediaStatus | null;
+    /** AI access (MCP), polled by the main screen; null until known. */
+    mcp?: McpState | null;
+    refreshMcp?: () => void;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -154,6 +169,21 @@
     if (remoteSwitch.current.settings?.enabled) natStatus = await fetchNat(request);
   }
   let error = $state('');
+  let unsaved = $state<Unsaved | null>(null);
+  let saving = $state(false);
+  async function pollUnsaved() {
+    unsaved = (await loadUnsaved()) ?? unsaved;
+  }
+  async function save() {
+    saving = true;
+    error = '';
+    try {
+      unsaved = (await saveSettings()) ?? unsaved;
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    saving = false;
+  }
   let decoderBusy = $state(false);
   let encoderBusy = $state(false);
   let dialog = $state<HTMLElement>();
@@ -185,6 +215,7 @@
       settings = r.settings;
       note = r.note;
       poll();
+      void pollUnsaved();
     } catch (e) {
       error = (e as Error).message;
     }
@@ -246,11 +277,14 @@
     getSettings().then((s) => (settings = s)).catch((e) => (error = (e as Error).message));
     poll();
     const t = setInterval(poll, 1000);
+    void pollUnsaved();
+    const tu = setInterval(() => void pollUnsaved(), 2000);
     void pollRemote();
     const tr = setInterval(() => void pollRemote(), 5000);
     return () => {
       clearInterval(t);
       clearInterval(tr);
+      clearInterval(tu);
       clearInterval(mediaTimer);
       window.removeEventListener('keydown', onKey, true);
       html.style.overflow = was;
@@ -290,13 +324,9 @@
         <CameraSection {camera} stats={cameraStats} onToggle={toggleCamera} setPrefs={setCameraPrefs} refresh={refreshCamera} />
       </section>
     {/if}
-    <section id="sec-processing" aria-labelledby="h-processing">
-      <h3 id="h-processing">{sectionTitle('processing')}</h3>
-      <ProcessingSection info={proc} {choice} busy={decoderBusy} onPick={pickDecoder} encoderChoice={encChoice} encoderUnavailable={encOff} {encoderBusy} onPickEncoder={pickEncoder} />
-    </section>
     <section id="sec-input" aria-labelledby="h-input">
       <h3 id="h-input">{sectionTitle('input')}</h3>
-      <InputSection {control} {input} />
+      <InputSection {control} {input} onChanged={() => void pollUnsaved()} />
     </section>
     {#if mediaShown}
       <section id="sec-media" aria-labelledby="h-media">
@@ -304,10 +334,10 @@
         <MediaSection initial={media} remote={linkKind === 'remote' || tunnelled()} />
       </section>
     {/if}
-    {#if control.helper}
-      <section id="sec-helper" aria-labelledby="h-helper">
-        <h3 id="h-helper">{sectionTitle('helper')}</h3>
-        <HelperSection {control} />
+    {#if mcp}
+      <section id="sec-ai" aria-labelledby="h-ai">
+        <h3 id="h-ai">{sectionTitle('ai')}</h3>
+        <McpSection st={mcp} remote={linkKind === 'remote' || tunnelled()} onChange={refreshMcp} />
       </section>
     {/if}
     <section id="sec-remote" aria-labelledby="h-remote">
@@ -320,11 +350,27 @@
         onCancel={() => remoteSwitch.cancel()}
         onChange={(p) => void remoteSwitch.change(p).then(pollRemote)} />
     </section>
+    <section id="sec-processing" aria-labelledby="h-processing">
+      <h3 id="h-processing">{sectionTitle('processing')}</h3>
+      <ProcessingSection info={proc} {choice} busy={decoderBusy} onPick={pickDecoder} encoderChoice={encChoice} encoderUnavailable={encOff} {encoderBusy} onPickEncoder={pickEncoder} />
+    </section>
+    {#if control.helper}
+      <section id="sec-helper" aria-labelledby="h-helper">
+        <h3 id="h-helper">{sectionTitle('helper')}</h3>
+        <HelperSection {control} />
+      </section>
+    {/if}
     <section id="sec-about" aria-labelledby="h-about">
       <h3 id="h-about">{sectionTitle('about')}</h3>
       <AboutSection {server} {link} {stats} {control} mjpeg={mode.active === 'mjpeg'} mjpegTransport={mjpegStats.transport} bind:statsOn {signOut} />
     </section>
   </div>
+  {#if unsaved}
+    <footer>
+      <p role="status" data-testid="settings-unsaved">{unsavedText(unsaved)}</p>
+      <button class="save" disabled={saving || unsaved.readOnly || !unsaved.keys.length} onclick={save} data-testid="settings-save">Save</button>
+    </footer>
+  {/if}
 </div>
 
 <style>
@@ -347,7 +393,11 @@
     color: var(--text);
     font-size: 0.9rem;
     overscroll-behavior: contain;
+    /* Height of a button, select or chip in the sections: 36 px for a mouse, a finger's 44 px
+       wherever there is a touch screen. */
+    --ctl: 36px;
   }
+  @media (any-pointer: coarse) { .sheet { --ctl: 44px; } }
   header {
     flex: none;
     display: flex;
@@ -358,6 +408,27 @@
     border-bottom: 1px solid var(--line);
     background: var(--panel);
   }
+  footer {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px calc(16px + var(--sar)) calc(8px + var(--sab)) calc(16px + var(--sal));
+    border-top: 1px solid var(--line);
+  }
+  footer p { margin: 0; min-width: 0; color: var(--muted); font-size: 0.8rem; }
+  .save {
+    flex: none;
+    min-height: var(--ctl);
+    padding: 0 20px;
+    background: var(--panel-2);
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .save:disabled { opacity: 0.5; cursor: default; border-color: var(--line); color: var(--muted); }
   h2 { margin: 0; font-size: 1.15rem; font-weight: 600; }
   .close {
     flex: none;
@@ -385,7 +456,7 @@
     overscroll-behavior: contain;
     padding: 4px calc(16px + var(--sar)) calc(24px + var(--sab)) calc(16px + var(--sal));
   }
-  section { display: grid; gap: 10px; padding: 14px 0 18px; border-bottom: 1px solid var(--line); min-width: 0; }
+  section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 0 14px; border-bottom: 1px solid var(--line); min-width: 0; }
   section:last-child { border-bottom: 0; }
   h3 { margin: 0; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
   /* A wide landscape phone: keep the lines short. */

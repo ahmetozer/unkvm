@@ -72,6 +72,8 @@ impl From<HidEvent> for Command {
             HidEvent::MouseRel { dx, dy } => Command::MouseRel { dx, dy },
             HidEvent::Wheel { dy } => Command::Wheel { dy },
             HidEvent::Clear => Command::Clear,
+            // The MCU backend keeps the trait's no-op `pen` and `touch`: never built from these.
+            HidEvent::Pen(_) | HidEvent::Touch(_) => unreachable!("the MCU HID has no digitizer"),
         }
     }
 }

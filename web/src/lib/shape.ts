@@ -12,7 +12,7 @@
 //
 //   Off     : as captured (square pixels), today's behaviour.
 //   Manual  : one of 16:9, 16:10, 4:3, 5:4.
-//   Auto    : the source's shape measured from black bars in the picture (lib/bars.ts) and remembered;
+//   Auto    : the source's shape measured from the black bars the device finds around the picture (lib/bars.ts) and remembered;
 //             until something was measured, an assumption: a device that offers 16:9 and other shapes
 //             captures a 16:9 screen, so when the mode in use is not 16:9 the picture is shown 16:9.
 

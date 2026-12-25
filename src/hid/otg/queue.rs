@@ -257,3 +257,41 @@ impl<T: Report> ReportQueue<T> {
         n
     }
 }
+
+/// One digitizer report (pen or touch, docs/digitizer.md): the bytes, and the state it carries
+/// (pen flags; touch contacts with their tips) so that only moves merge or drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DigitizerReport {
+    pub bytes: [u8; d::TOUCH_REPORT_LEN],
+    pub len: u8,
+    /// Pen: `[0xFF, flags, 0..]`; touch: `[count, id << 1 | tip, ...]`.
+    pub state: [u8; 1 + crate::hid::digitizer::MAX_CONTACTS],
+}
+
+impl Report for DigitizerReport {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.bytes[..usize::from(self.len)]);
+    }
+
+    /// A move (the same pen flags, the same fingers with the same tips): the newest wins. Only
+    /// under back-pressure (the queue merges from [`DIGITIZER_MERGE_AT`] waiting reports on).
+    fn merge(&mut self, new: &Self) -> bool {
+        if self.state != new.state {
+            return false;
+        }
+        *self = *new;
+        true
+    }
+
+    /// Dropped only when the next report carries the same state: a tip, button, range or
+    /// finger change always reaches the host.
+    fn drop_into(&self, next: &mut Self) -> bool {
+        self.state == next.state
+    }
+}
+
+/// Digitizer reports a queue holds at most.
+pub const DIGITIZER_CAP: usize = 256;
+/// Digitizer moves merge only once this many reports wait (~16 ms at the 1 ms interval): pen
+/// strokes keep every sample while the host keeps up.
+pub const DIGITIZER_MERGE_AT: usize = 16;

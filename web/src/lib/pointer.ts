@@ -4,13 +4,26 @@
 // Pointer settings (Settings > Input), shared by every viewer and kept on the device
 // (`GET`/`PUT /api/hid/pointer`, the `pointer` control message):
 //   mode: which pointer the page drives (absolute or relative), when the device has both;
-//   area: the part of the target's absolute range the captured display covers, [x, y, w, h] in %.
-// The device maps positions into the area itself, so the page sends 0..1 of the picture as always.
+//   area: the part of the target's absolute range the captured display covers, [x, y, w, h] in %;
+//   bars: 'auto' maps the pointer through the picture inside black bars the device finds around it
+//         (`content`, a tablet mirrored into a wider capture mode), 'off' over the whole frame.
+// The device maps positions itself, so the page sends 0..1 of the picture as always.
 
 import { request } from './link';
 
 export type PointerMode = 'default' | 'absolute' | 'relative';
 export type Area = [number, number, number, number];
+export type BarsMode = 'auto' | 'off';
+
+/** The picture inside black bars, pixels of a `width` x `height` frame. */
+export interface Content {
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 
 export interface PointerInfo {
   mode: PointerMode;
@@ -19,6 +32,10 @@ export interface PointerInfo {
   switchable: boolean;
   /** The page drives the absolute pointer now. */
   absolute: boolean;
+  /** Older devices leave it out (as 'off'). */
+  bars?: BarsMode;
+  /** The picture inside the black bars found now, or null. */
+  content?: Content | null;
 }
 
 export const FULL: Area = [0, 0, 100, 100];
@@ -64,10 +81,10 @@ export function areaFromPixels(desk: { w: number; h: number }, disp: { x: number
   return areaProblem(a) ? null : a;
 }
 
-export interface PutResult { ok: boolean; info?: PointerInfo; saved?: boolean; error?: string }
+export interface PutResult { ok: boolean; info?: PointerInfo; error?: string }
 
 export async function putPointer(
-  patch: { mode?: PointerMode; area?: Area },
+  patch: { mode?: PointerMode; area?: Area; bars?: BarsMode },
   f: typeof fetch = (input, init) => request(String(input), init),
 ): Promise<PutResult> {
   try {
@@ -77,9 +94,9 @@ export async function putPointer(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    const v = (await r.json().catch(() => ({}))) as PointerInfo & { saved?: boolean; error?: string };
+    const v = (await r.json().catch(() => ({}))) as PointerInfo & { error?: string };
     if (!r.ok) return { ok: false, error: v.error ?? `HTTP ${r.status}` };
-    return { ok: true, info: v, saved: v.saved };
+    return { ok: true, info: v };
   } catch {
     return { ok: false, error: 'The device did not answer.' };
   }

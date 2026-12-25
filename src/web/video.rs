@@ -178,11 +178,21 @@ async fn get_settings(State(st): State<AppState>, _: crate::auth::Session) -> Re
     reply(&st, current(&st)).await
 }
 
+/// What `GET /api/video/settings` answers (also for the MCP tools).
+pub(crate) async fn settings_value(st: &AppState) -> Value {
+    reply_json(st, current(st)).await
+}
+
 async fn put_settings(
     State(st): State<AppState>,
     _: crate::auth::Session,
     body: String,
 ) -> Response {
+    update_settings(st, body).await
+}
+
+/// `PUT /api/video/settings` after the login check; the MCP tools have their own.
+pub(crate) async fn update_settings(st: AppState, body: String) -> Response {
     let patch: SettingsPatch = match serde_json::from_str(&body) {
         Ok(p) => p,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad JSON: {e}")),
@@ -271,30 +281,6 @@ async fn put_settings(
             Err(r) => return r,
         }
     }
-    // Saving must never block applying: on a read-only disk nothing is written at all.
-    let cp = st.config_path.clone();
-    let ro = st.read_only_check();
-    let saved = tokio::task::spawn_blocking(move || {
-        crate::state::save_video_full(
-            cp.as_deref(),
-            &*ro,
-            &new,
-            patch.capture.as_ref(),
-            jpeg.map(DecoderChoice::name),
-            encoder.map(EncoderKind::config_name),
-        )
-    })
-    .await
-    .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
-    let failed = matches!(saved, crate::state::Saved::Failed(_));
-    if crate::state::first_failure(&st.save_warned, !failed) {
-        if let crate::state::Saved::Failed(why) = &saved {
-            tracing::warn!(
-                "video settings are applied but could not be saved ({why}); they will be lost \
-                 at restart"
-            );
-        }
-    }
     *st.settings.lock().unwrap_or_else(|e| e.into_inner()) = new;
     apply(&st, &new);
     if let Some(c) = jpeg {
@@ -319,17 +305,6 @@ async fn put_settings(
     if patch.capture.is_some() {
         // Not yet applied: no viewer, the device is opened with it at the next start.
         r["capture_pending"] = json!(capture_pending);
-    }
-    match &saved {
-        crate::state::Saved::Config => r["saved"] = json!(true),
-        crate::state::Saved::ReadOnly => {
-            r["saved"] = json!(false);
-            r["read_only"] = json!(true);
-        }
-        crate::state::Saved::Failed(why) => {
-            r["saved"] = json!(false);
-            r["save_error"] = json!(why);
-        }
     }
     Json(r).into_response()
 }

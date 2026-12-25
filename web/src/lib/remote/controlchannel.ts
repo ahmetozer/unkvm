@@ -12,6 +12,7 @@ import type { ChannelLike } from './http';
 /** The part of WebSocket the ControlClient uses. */
 export interface SocketLike {
   readonly readyState: number;
+  readonly bufferedAmount?: number;
   binaryType: string;
   send(data: BufferSource): void;
   close(): void;
@@ -68,6 +69,10 @@ export class ControlChannel {
     }
   }
 
+  get buffered(): number {
+    return this.ch.bufferedAmount ?? 0;
+  }
+
   detach(a: Attached): void {
     if (this.current === a) this.current = null;
   }
@@ -105,6 +110,10 @@ class Attached implements SocketLike {
     open: boolean,
   ) {
     this.readyState = open ? OPEN : CLOSED;
+  }
+
+  get bufferedAmount(): number {
+    return this.owner.buffered;
   }
 
   send(data: BufferSource): void {

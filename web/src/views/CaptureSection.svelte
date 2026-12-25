@@ -64,32 +64,29 @@
 <div class="capture" role="group" aria-label="Capture mode">
   <HelpTip label="Capture mode">
     {#snippet head()}<span>Capture</span>{/snippet}
-    {#snippet value()}<b data-testid="capture-summary">{captureSummary(info)}</b>{/snippet}
-    <p>The shape in brackets is the frame's. The dongle stretches the screen to fill it, so a 4:3 mode squeezes a 16:9 screen; Picture shape below can undo that in the page.</p>
+    {#snippet value()}
+      <select aria-label="Resolution" value={key} disabled={busy} onchange={(e) => pickSize(e.currentTarget.value)} data-testid="capture-size">
+        {#each sizes as s}<option value={sizeKey(s.width, s.height)}>{sizeShapeLabel(s)}</option>{/each}
+      </select>
+      <select aria-label="Frame rate" value={shown.fps} disabled={busy} onchange={(e) => onPick({ width: shown.width, height: shown.height, fps: Number(e.currentTarget.value) })} data-testid="capture-fps">
+        {#each rates as f}<option value={f}>{f} fps</option>{/each}
+      </select>
+    {/snippet}
+    <p>Resolution and frame rate of the capture device. The shape in brackets is the frame's. The dongle stretches the screen to fill it, so a 4:3 mode squeezes a 16:9 screen; Picture shape below can undo that in the page.</p>
     <p>Smaller or slower capture means less bandwidth and less work for the device, in both video modes.</p>
   </HelpTip>
-  <label class="row">
-    <span>Resolution</span>
-    <select value={key} disabled={busy} onchange={(e) => pickSize(e.currentTarget.value)}>
-      {#each sizes as s}<option value={sizeKey(s.width, s.height)}>{sizeShapeLabel(s)}</option>{/each}
-    </select>
-  </label>
-  <label class="row">
-    <span>Frame rate</span>
-    <select value={shown.fps} disabled={busy} onchange={(e) => onPick({ width: shown.width, height: shown.height, fps: Number(e.currentTarget.value) })}>
-      {#each rates as f}<option value={f}>{f} fps</option>{/each}
-    </select>
-  </label>
-  {#if busy}<p class="why" role="status">Switching the capture...</p>{/if}
+  <!-- The selects already say what is captured; a line only for what they cannot say. -->
+  {#if busy}<p class="why" role="status">Switching the capture...</p>
+  {:else if !info.current}<p class="why" role="status" data-testid="capture-summary">{captureSummary(info)}</p>{/if}
   {#if error}<p class="err" role="alert">{error}</p>{:else if info.error}<p class="why">Last change failed: {info.error}</p>{/if}
 </div>
 {/if}
 
 <style>
-  .capture { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
-  .row span { color: var(--muted); }
-  select { min-height: 44px; min-width: 9em; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
+  .capture { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .capture :global(.helprow) { flex-wrap: wrap; row-gap: 6px; }
+  .capture :global(.helpvalue) { gap: 6px; }
+  select { min-height: var(--ctl, 44px); min-width: 0; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
   select:disabled { opacity: 0.6; }
   .why { margin: 0; color: var(--muted); font-size: 0.8rem; }
   .err { margin: 0; color: var(--danger); }

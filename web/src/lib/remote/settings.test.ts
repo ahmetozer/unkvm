@@ -83,16 +83,10 @@ describe('parse and words', () => {
     expect(s.tunnels).toBe(2);
     expect(parseSettings({})).toBeNull();
   });
-  it('persistence note: read-only disk, a failed save, agreement with the config file', () => {
-    const ro = parseSettings(S({ enabled: true, source: 'runtime', persisted: false, persist_reason: 'read_only' }))!;
-    expect(persistNote(ro)).toBe('On until the device restarts. To keep it on after a restart, set [remote] enabled = true in the config file.');
-    const off = parseSettings(S({ enabled: false, config_enabled: true, source: 'runtime', persisted: false, persist_reason: 'read_only' }))!;
-    expect(persistNote(off)).toContain('[remote] enabled = false');
-    const failed = parseSettings(S({ enabled: true, source: 'runtime', persisted: false, persist_reason: 'permission denied' }))!;
-    expect(persistNote(failed)).toContain('could not be saved (permission denied)');
+  it('persistence note: shown while the config file differs', () => {
+    expect(persistNote(parseSettings(S({ enabled: true, source: 'runtime' }))!)).toBe('On until the device restarts. Press Save to keep it.');
+    expect(persistNote(parseSettings(S({ enabled: false, config_enabled: true }))!)).toBe('Off until the device restarts. Press Save to keep it.');
     expect(persistNote(parseSettings(S({ enabled: true, config_enabled: true }))!)).toBe('');
-    // reopened later: still runtime, no persist fields from a change
-    expect(persistNote(parseSettings(S({ enabled: true, source: 'runtime' }))!)).toContain('On until the device restarts.');
   });
   it('the explanation follows port mapping and STUN', () => {
     const e = enableExplanation({ portMapping: 'auto', stun: 'auto' });
@@ -208,12 +202,12 @@ describe('Settings > Remote access switch (render)', () => {
       cgnat_suspected: true,
     });
     expect(h).toContain('aria-checked="true"');
-    expect(h).toContain('On until the device restarts. To keep it on after a restart, set [remote] enabled = true in the config file.');
+    expect(h).toContain('On until the device restarts. Press Save to keep it.');
     expect(h).toContain('NAT-PMP, external port 8090 (udp)');
     expect(h).toContain('203.0.113.7:8090');
     expect(h).toContain('1 connection');
     expect(h).toContain("Another router (often the provider's) is in front of yours. Outside connections come in on the public address shown, kept open by this device; whether the provider lets them in depends on the provider.");
-    expect(h).toContain('address not saved');
+    expect(h).toContain('not saved in this browser');
   });
   it('unavailable: disabled switch and the reason', () => {
     const h = html(sw({ available: false, unavailable_reason: 'no WebRTC engine' }));

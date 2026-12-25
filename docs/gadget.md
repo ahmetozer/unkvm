@@ -34,8 +34,10 @@ self_powered = true      # powered hub or own supply
 max_power = 100          # mA
 remote_wakeup = true     # only if the kernel has wakeup_on_write
 relative_mouse = false   # start in relative mode (browser pointer lock)
+relative_buttons = false # absolute pointer's buttons and wheel on the relative one (iPadOS)
 microphone = false       # UAC2 microphone function (see below)
 camera = false           # UVC camera function (see below, camera.md)
+digitizer = "off"        # pen and touch: "pen", "touch", "pen+touch" (digitizer.md)
 ```
 
 All keys are in [config.md](config.md).
@@ -53,7 +55,8 @@ All keys are in [config.md](config.md).
 | 2 | `hid.usb2` relative pointer | HID, boot subclass 1, protocol 2 (mouse) | 1 interrupt IN, 4 bytes | kvmd's boot mouse, no report ID: buttons, dX, dY, wheel |
 | 3, 4 | `uac2.usb0` microphone (only with `[hid.otg] microphone = true` and the microphone played here, [microphone.md](microphone.md)) | Audio (control + streaming interface) | 1 isochronous IN | 48 kHz, 16-bit, mono, towards the host only; no controls |
 | next 2 | `uvc.usb0` camera (only with `[hid.otg] camera = true` and the camera sent here, [camera.md](camera.md)) | Video (control + streaming interface) | 1 isochronous IN, maxpacket 1024; no interrupt endpoint | one MJPEG format, `camera.sizes` at `camera.fps`; no camera controls |
-| last | `mass_storage.usb0` virtual media drive (only with `[media] isodir` set, [virtual-media.md](virtual-media.md)) | Mass storage (SCSI, bulk-only) | 1 bulk IN, 1 bulk OUT | one removable, read-only LUN, empty until an image is inserted as CD-ROM or flash drive |
+| next | `mass_storage.usb0` virtual media drive (only with `[media] isodir` set, [virtual-media.md](virtual-media.md)) | Mass storage (SCSI, bulk-only) | 1 bulk IN, 1 bulk OUT | one removable, read-only LUN, empty until an image is inserted as CD-ROM or flash drive |
+| last | `hid.usb3` pen and touch digitizer (only with `[hid.otg] digitizer`, [digitizer.md](digitizer.md)) | HID, subclass 0, protocol 0 | 1 interrupt IN, 12 bytes (pen only) or 64 | report ID 1 pen, 2 touchscreen (10 contacts), feature 3 Contact Count Maximum |
 
 With the microphone the device class is 0xEF/0x02/0x01 (interface association) instead of 0.
 That is why it is **opt-in** (`[hid.otg] microphone = false` by default): an interface
@@ -88,6 +91,22 @@ Why this layout:
   HID function and interrupt IN endpoint (keyboard + 2 pointers = 3 IN of the Zero 2 W's
   7; with the microphone and the camera 5; with the virtual media drive too 6 IN and 1 OUT; HID
   functions 3 of 4).
+- **iPadOS ignores the absolute pointer's buttons** (the web page's clicks and the MCP
+  tools' alike; the pointer moves, a physical USB mouse clicks). Apple's `IOHIDEventDriver`
+  (IOHIDFamily, open source) handles absolute Generic Desktop X/Y of a Mouse collection as a
+  digitizer transducer: `checkMultiAxisElement` excludes Mouse elements, and with no
+  Digitizer collection the pending X/Y get a transducer with a NULL parent (type stylus); the
+  pending Button elements go to that transducer. `createDigitizerTransducerEventForReport`
+  takes `touch` only from Tip Switch or Touch usages and leaves `inRange` false without an In
+  Range usage when not touching, so every event is a digitizer event with touch 0 and the
+  buttons only in its button mask. macOS turns that mask into clicks; iPadOS moves its pointer
+  from the position and acts on no click. `[hid.otg] relative_buttons = true` keeps the
+  position on the absolute pointer and sends the buttons and the wheel on the relative pointer
+  (a boot mouse, which iPadOS takes like a physical mouse) with no motion: iPadOS has one
+  pointer for all its pointing devices, so the press lands where the absolute pointer put it.
+  Off by default (other hosts take the absolute pointer's own buttons). The relative pointer
+  (`[hid] pointer = "relative"`, Settings › Input) clicks on iPadOS too, without absolute
+  positioning.
 - **`no_out_endpoint = 1`** on every HID function when the kernel has it: the keyboard LEDs come
   as SET_REPORT on the control endpoint and are read from `/dev/hidg0`. That saves the OUT
   endpoints (the Zero 2 W's dwc2 has 7 IN and 7 OUT).
@@ -97,9 +116,16 @@ Why this layout:
   the host to wake; "Wake target" in the web UI sends such reports. Without the attribute,
   bit 5 stays clear and input only reaches a host that keeps the bus awake.
 
-Horizontal wheel and touch (digitizer) are not in the descriptor yet: the input path has
-no such events. They would extend the absolute pointer's report (kvmd's AC Pan) or be a
-function of their own (touch); never a second X/Y kind in the same interface.
+Horizontal wheel is not in the descriptor yet: the input path has no such event. It would
+extend the absolute pointer's report (kvmd's AC Pan). Pen and touch are a function of their own
+(`[hid.otg] digitizer`, [digitizer.md](digitizer.md)), never a second X/Y kind in a pointer's
+interface; with it the gadget uses 4 of `usb_f_hid`'s 4 functions and one more interrupt IN
+endpoint (with every other function too, 7 IN: all of the Zero 2 W's). It is opt-in for the
+same reasons as the microphone, and when the gadget cannot be built with it, it is left out
+last of the optional functions (the fallback below). It can be switched at run time (Settings ›
+Input "Pen & touch"): the gadget is unbound, `hid.usb3` remade, and bound again, a re-plug of
+the whole gadget ([digitizer.md](digitizer.md) "Switching at run time"); the camera, when the
+gadget serves it, is stopped and served again around it as for "Re-plug USB".
 
 ## Lifecycle
 
@@ -118,7 +144,7 @@ function of their own (touch); never a second X/Y kind in the same interface.
   userspace to subscribe to its events before the host may enumerate: that runs right after
   the bind (`Gadget::setup_with`); when it fails the gadget is removed and built again without
   the camera, then without the microphone, then without the virtual media drive, then without
-  two of them, then with HID only, each left-out function keeping its error. Without the drive
+  the digitizer, then without two of them, then with HID only, each left-out function keeping its error. Without the drive
   configured this is the old order: camera, microphone, both. The camera's handle closes before the gadget is removed at stop.
 
 ## Writing reports
@@ -166,7 +192,7 @@ helper's) has two levels here (`HidBackend::reset`, `src/hid/otg/mod.rs`):
 | Level | What it does | Camera, microphone | Offered |
 |---|---|---|---|
 | `reset` (button "Reset") | forgets the held keys and buttons, drops every queued report, writes "nothing held" to the keyboard, the absolute and the relative pointer, waits up to 2 s for the writes | untouched; the USB connection stays | always |
-| `replug` ("Re-plug USB" in the confirmation) | the same, then unbinds the gadget from the UDC (`UDC` file), 0.5 s later binds it again, waits up to 8 s for the host to configure it, writes "nothing held" again | the whole gadget drops: the microphone pauses (the player opens the sound card again at the next stream) | only when the gadget does not serve the camera |
+| `replug` ("Re-plug USB" in the confirmation) | the same, then unbinds the gadget from the UDC (`UDC` file), 0.5 s later binds it again, waits up to 8 s for the host to configure it, writes "nothing held" again | the whole gadget drops: the microphone pauses (the player opens the sound card again at the next stream) | always (with the camera: stopped and served again around it) |
 
 Why these two: a gadget has no microcontroller to reset; what can be stuck is state (a key the
 target believes held, a backlog of reports for a host that stopped reading), which `reset` clears
@@ -177,10 +203,12 @@ the bind, so the open files stay valid (writes fail with `ESHUTDOWN` while unbou
 writers already treat as "host not reading"); a write that fails otherwise after the re-plug is
 reported as a failed reset.
 
-Re-plug is refused while the gadget serves the camera (`reset_note` says so): the unbind removes
-the UVC function's video node under the running camera sink, and closing a UVC node while the host
-streams has crashed dwc2 (kernel 6.6, docs/camera.md). The camera sink does not re-open its node.
-Restart unkvm on the device to re-plug everything. The result says what happened: "the target read
+With the camera on the gadget, its sink stops first (as at shutdown: no STREAMOFF while the host
+streams, the node is closed), and after the bind it opens the new video node and serves it again
+(the gadget stays off the bus until it does; the same `Sink`, so the browser's frames keep
+going to it). If the camera cannot be served again, the gadget is unbound once more, the UVC
+function removed and the gadget bound without it, so keyboard and mouse work; the result says
+so, and the camera stays off until unkvm restarts. The result says what happened: "the target read
 the release", "the target is not reading the USB keyboard and mouse now (USB suspended), so nothing
 is held when it does", "re-plugged the USB gadget, the target configured it again in 1.3 s", or the
 failed write / the state the host left it in.

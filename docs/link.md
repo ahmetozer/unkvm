@@ -118,7 +118,7 @@ all; a right key with a wrong pinned fingerprint passes the gate and fails in DT
 | id | label | | Content |
 |---|---|---|---|
 | 1 | `link` | reliable, ordered | JSON messages, both ways (below) |
-| 2 | `control` | reliable, ordered | primary to helper: the binary client messages (key 1, button 2, abs 3, rel 4, wheel 5, release-all 6, ping 7), unchanged. Helper to primary: the helper's control loop's JSON (`hid`, `hid_stats`, `pong`, and the others, which the primary ignores) |
+| 2 | `control` | reliable, ordered | primary to helper: the binary client messages (key 1, button 2, abs 3, rel 4, wheel 5, release-all 6, ping 7, pen 8, touch 9), unchanged; pen and touch only to a helper whose `hid` state lists the digitizer ([digitizer.md](digitizer.md) "Over the link"). Helper to primary: the helper's control loop's JSON (`hid`, `hid_stats`, `pong`, and the others, which the primary ignores) |
 | 3 | `mic` | unordered, no retransmissions | primary to helper: the viewer's microphone, one Opus packet per message: version `1`, RTP sequence number (u16 BE), RTP timestamp (u32 BE, 48 kHz), the Opus packet ([microphone.md](microphone.md)) |
 | 4 | `camera` | reliable, ordered | primary to helper: the viewer's camera frames (the 24-byte frame header and a JPEG, [camera.md](camera.md)) in chunks of `remote::chunk`, the primary's own chunk sequence. The engine holds the frame being sent and the next one (a newer frame replaces them) and moves chunks into SCTP only while nothing else waits and the channel holds less than 32 KiB, so input never waits behind more than that. The helper answers with `camera` messages on `link` |
 | 5 | `media` | reliable, ordered | virtual media requests, both ways ([virtual-media.md](virtual-media.md) "Over the link", `src/link/media.rs`): binary messages of a tag, the request id (u32 BE) and a payload: `request` (JSON `method`, `uri`, `headers`), body `data` (16 KiB at most), `end`, `abort` (primary to helper), `response` (JSON `status`, `headers`), `credit` (u32 BE, helper to primary). A body is at most 256 KiB ahead of the helper's credit. The engine moves the primary's messages into SCTP only while nothing else waits and the channel holds less than 32 KiB (`BULK_WINDOW`), so input never waits behind more than that of an upload |
@@ -133,7 +133,13 @@ all; a right key with a wrong pinned fingerprint passes the gate and fails in DT
 {"type":"hid_reset","id":1,"level":"reset"}
 {"type":"hid_reset_result","id":1,"ok":true,"message":"released every key and button; the target read the release"}
 {"type":"hid_reset_result","id":2,"ok":false,"code":"refused","message":"Re-plug USB is off: ..."}
+{"type":"digitizer","id":3,"mode":"pen"}
+{"type":"digitizer_result","id":3,"ok":true,"message":"pen & touch is pen; ..."}
 ```
+
+`digitizer`, `digitizer_save` and `digitizer_result` (helper feature `digitizer`): the pen &
+touch digitizer switched and saved on the helper ([digitizer.md](digitizer.md) "Over the
+link").
 
 - `hello` (helper): `link` is the protocol's major version, `functions` what it offers
   (`null` = not offered), `usb` the USB host state of its gadget (the UDC's `state` file),

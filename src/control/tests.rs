@@ -1395,8 +1395,6 @@ async fn pointer_settings_reach_every_socket_and_map_absolute_moves() {
     let (st, v) = put_pointer(&s, r#"{"area": [50, 0, 50, 100]}"#).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["area"], json!([50.0, 0.0, 50.0, 100.0]));
-    // No config file in this test: applied, not saved.
-    assert_eq!(v["saved"], false);
     let p = recv_type(&mut ws, "pointer").await;
     assert_eq!(p["area"][0], 50.0);
     // The picture's left edge lands just right of the middle of the range, its right edge
@@ -1462,65 +1460,14 @@ async fn bad_pointer_requests_are_refused() {
     assert_eq!(s.ctrl.pointer(), crate::hid::PointerSettings::default());
 }
 
-#[tokio::test]
-async fn pointer_settings_are_saved_unless_read_only() {
-    let d = tempfile::tempdir().unwrap();
-    let path = d.path().join("config.toml");
-    std::fs::write(&path, "# mine\n[hid]\nbackend = \"otg\"\n").unwrap();
-    let ro = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ro2 = ro.clone();
-    let ctrl = Control::new(
-        Arc::new(MockHid::new()),
-        config::Control { paste_delay_ms: 0 },
-    )
-    .with_pointer(
-        Default::default(),
-        Some(path.clone()),
-        Arc::new(move |_: &std::path::Path| ro2.load(std::sync::atomic::Ordering::Relaxed)),
-    );
-    let call = |body: &'static str| {
-        let ctrl = ctrl.clone();
-        async move {
-            let r =
-                pointer::put_pointer(State(ctrl), Ok(Json(serde_json::from_str(body).unwrap())))
-                    .await;
-            use http_body_util::BodyExt;
-            let b = r.into_body().collect().await.unwrap().to_bytes();
-            serde_json::from_slice::<Value>(&b).unwrap()
-        }
-    };
-    let v = call(r#"{"mode": "relative", "area": [50, 0, 50, 100]}"#).await;
-    assert_eq!(v["saved"], true, "{v}");
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("# mine") && text.contains("backend = \"otg\""),
-        "{text}"
-    );
-    let c: crate::config::Config = toml::from_str(&text).unwrap();
-    assert_eq!(c.hid.pointer, crate::hid::pointer::PointerMode::Relative);
-    assert_eq!(c.hid.pointer_area, [50.0, 0.0, 50.0, 100.0]);
-    // Read-only: applied in memory, the file is left alone.
-    ro.store(true, std::sync::atomic::Ordering::Relaxed);
-    let v = call(r#"{"area": [0, 0, 100, 100]}"#).await;
-    assert_eq!(
-        (v["saved"].as_bool(), v["read_only"].as_bool()),
-        (Some(false), Some(true))
-    );
-    assert!(ctrl.pointer().area.is_full());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-}
-
 #[tokio::test(start_paused = true)]
 async fn wake_without_a_position_uses_the_centre_of_the_pointer_area() {
     let hid = Scripted::new("ack");
-    let c = direct(hid.clone()).with_pointer(
-        crate::hid::PointerSettings {
-            mode: Default::default(),
-            area: crate::hid::pointer::Area::from_percent([50.0, 0.0, 50.0, 100.0]).unwrap(),
-        },
-        None,
-        Arc::new(|_: &std::path::Path| false),
-    );
+    let c = direct(hid.clone()).with_pointer(crate::hid::PointerSettings {
+        mode: Default::default(),
+        area: crate::hid::pointer::Area::from_percent([50.0, 0.0, 50.0, 100.0]).unwrap(),
+        ..Default::default()
+    });
     let (st, v) = run_wake(&c, Instant::now()).await;
     assert_eq!(st, 200, "{v}");
     let HidEvent::MouseAbs { x, y } = hid.inner.events()[3] else {
@@ -1583,10 +1530,7 @@ async fn keep_awake_is_set_by_the_api_and_stops_for_a_viewers_input() {
     wait_for("the move", || hid.events().len() == 1).await;
     let (st, v) = put_keep_awake(&s, r#"{"mode": "always", "idle_secs": 1}"#).await;
     assert_eq!(st, 200, "{v}");
-    assert_eq!(
-        (v["mode"].as_str(), v["saved"].as_bool()),
-        (Some("always"), Some(false))
-    );
+    assert_eq!(v["mode"].as_str(), Some("always"));
     assert_eq!(recv_type(&mut ws, "keep_awake").await["mode"], "always");
     // It starts by itself and tells every viewer.
     let k = recv_type(&mut ws, "keep_awake").await;
@@ -1619,57 +1563,5 @@ async fn keep_awake_is_set_by_the_api_and_stops_for_a_viewers_input() {
     assert_eq!(
         s.ctrl.0.hid_stats().keep_awake.unwrap().mode,
         crate::hid::keep_awake::Mode::Always
-    );
-}
-
-#[tokio::test]
-async fn keep_awake_settings_are_saved_in_their_own_table() {
-    let d = tempfile::tempdir().unwrap();
-    let path = d.path().join("config.toml");
-    std::fs::write(&path, "# mine\n[hid]\nbackend = \"otg\"\n").unwrap();
-    let ctrl = Control::new(
-        Arc::new(MockHid::new()),
-        config::Control { paste_delay_ms: 0 },
-    )
-    .with_pointer(
-        Default::default(),
-        Some(path.clone()),
-        Arc::new(|_: &std::path::Path| false),
-    )
-    .with_keep_awake(Default::default(), false);
-    let body = r#"{"mode": "on_stream", "idle_secs": 30, "radius": 5}"#;
-    let r = keep_awake::put_keep_awake(
-        State(ctrl.clone()),
-        Ok(Json(serde_json::from_str(body).unwrap())),
-    )
-    .await;
-    use http_body_util::BodyExt;
-    let b = r.into_body().collect().await.unwrap().to_bytes();
-    let v: Value = serde_json::from_slice(&b).unwrap();
-    assert_eq!(v["saved"], true, "{v}");
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("# mine") && text.contains("[hid.keep_awake]"),
-        "{text}"
-    );
-    let c: crate::config::Config = toml::from_str(&text).unwrap();
-    assert_eq!(c.hid.backend, crate::hid::HidBackendKind::Otg);
-    let k = c.hid.keep_awake;
-    assert_eq!(
-        (k.mode, k.idle_secs, k.radius, k.period_ms),
-        (crate::hid::keep_awake::Mode::OnStream, 30, 5, 2000)
-    );
-    // A file without [hid] gets only the sub-table.
-    let mut doc: toml_edit::DocumentMut = "".parse().unwrap();
-    crate::config::set_sub_key(
-        &mut doc,
-        "hid",
-        "keep_awake",
-        "mode",
-        toml_edit::value("always"),
-    );
-    assert_eq!(
-        doc.to_string().trim(),
-        "[hid.keep_awake]\nmode = \"always\""
     );
 }

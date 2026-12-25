@@ -3,8 +3,8 @@
 
 //! `GET`/`PUT /api/hid/keep_awake`: the keep-awake settings ([`crate::hid::keep_awake`]) and what
 //! it does now. Applied at once (to this device's engine, or forwarded to the USB helper) and
-//! published to every control socket (`keep_awake` message), then saved into the config file
-//! (`[hid.keep_awake]`) unless its filesystem is read-only, like the pointer settings.
+//! published to every control socket (`keep_awake` message). Kept in memory; Save in the web
+//! page writes them into the config file (`[hid.keep_awake]`), like the pointer settings.
 
 use super::{Control, Inner};
 use crate::hid::keep_awake::{Geometry, Mode, Settings, Status};
@@ -34,14 +34,15 @@ pub(super) async fn get_keep_awake(State(ctrl): State<Control>) -> Json<Value> {
     Json(serde_json::to_value(info(&ctrl.0)).expect("serializes"))
 }
 
-#[derive(Deserialize)]
+/// The settings to change; the others stay.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Patch {
-    mode: Option<Mode>,
-    idle_secs: Option<u32>,
-    radius: Option<u16>,
-    period_ms: Option<u32>,
-    interval_ms: Option<u32>,
+pub struct Patch {
+    pub mode: Option<Mode>,
+    pub idle_secs: Option<u32>,
+    pub radius: Option<u16>,
+    pub period_ms: Option<u32>,
+    pub interval_ms: Option<u32>,
 }
 
 fn bad(msg: &str) -> Response {
@@ -55,7 +56,25 @@ pub(super) async fn put_keep_awake(
     let Ok(Json(p)) = body else {
         return bad("expected {\"mode\": \"off\" | \"on_stream\" | \"always\", \"idle_secs\", \"radius\", \"period_ms\", \"interval_ms\"}");
     };
-    let inner = &*ctrl.0;
+    match ctrl.set_keep_awake(p).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+impl Control {
+    /// Keep-awake's settings and what it does now, as `GET /api/hid/keep_awake` answers.
+    pub fn keep_awake_info(&self) -> KeepAwakeInfo {
+        info(&self.0)
+    }
+
+    /// `PUT /api/hid/keep_awake` (and the MCP tool): apply in memory.
+    pub async fn set_keep_awake(&self, p: Patch) -> Result<Value, String> {
+        apply(&self.0, p).await
+    }
+}
+
+async fn apply(inner: &Inner, p: Patch) -> Result<Value, String> {
     let store = &inner.keep_awake_store;
     let _one = store.put.lock().await;
     let mut new = inner.keep_awake.settings();
@@ -64,9 +83,7 @@ pub(super) async fn put_keep_awake(
     new.radius = p.radius.unwrap_or(new.radius);
     new.period_ms = p.period_ms.unwrap_or(new.period_ms);
     new.interval_ms = p.interval_ms.unwrap_or(new.interval_ms);
-    if let Err(e) = new.check() {
-        return bad(&e);
-    }
+    new.check()?;
     inner.keep_awake.set_settings(new);
     tracing::info!(
         "hid: keep-awake {}, after {} s idle, radius {} px, {} ms a circle, a move every {} ms",
@@ -76,42 +93,7 @@ pub(super) async fn put_keep_awake(
         new.period_ms,
         new.interval_ms
     );
-    let cp = store.config_path.clone();
-    let ro = store.read_only.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        crate::state::save_keys(cp.as_deref(), &*ro, |doc| {
-            use toml_edit::value;
-            let set = |doc: &mut toml_edit::DocumentMut, k: &str, v: toml_edit::Item| {
-                crate::config::set_sub_key(doc, "hid", "keep_awake", k, v)
-            };
-            set(doc, "mode", value(new.mode.name()));
-            set(doc, "idle_secs", value(i64::from(new.idle_secs)));
-            set(doc, "radius", value(i64::from(new.radius)));
-            set(doc, "period_ms", value(i64::from(new.period_ms)));
-            set(doc, "interval_ms", value(i64::from(new.interval_ms)));
-        })
-    })
-    .await
-    .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
-    let failed = matches!(saved, crate::state::Saved::Failed(_));
-    if crate::state::first_failure(&store.save_warned, !failed) {
-        if let crate::state::Saved::Failed(why) = &saved {
-            tracing::warn!("hid: keep-awake settings are applied but could not be saved ({why})");
-        }
-    }
-    let mut r = serde_json::to_value(info(inner)).expect("serializes");
-    match &saved {
-        crate::state::Saved::Config => r["saved"] = json!(true),
-        crate::state::Saved::ReadOnly => {
-            r["saved"] = json!(false);
-            r["read_only"] = json!(true);
-        }
-        crate::state::Saved::Failed(why) => {
-            r["saved"] = json!(false);
-            r["save_error"] = json!(why);
-        }
-    }
-    Json(r).into_response()
+    Ok(serde_json::to_value(info(inner)).expect("serializes"))
 }
 
 /// How the pointer is driven now, for the engine: the pointer mode in use, the absolute units
@@ -126,11 +108,13 @@ pub(super) fn geometry(inner: &Inner) -> Geometry {
         (1920, 1080)
     };
     let frac = |l: u16| f64::from(l) / f64::from(crate::hid::pointer::AREA_FULL);
+    // A pixel of the target's display: of the picture inside black bars when there are any.
+    let (dw, dh) = p.content_for((w, ht)).map_or((w, ht), |a| (a.w, a.h));
     Geometry {
         absolute: p.absolute(h.mouse_absolute, h.mouse_switchable),
         abs_per_px: [
-            65535.0 * frac(p.area.w) / f64::from(w),
-            65535.0 * frac(p.area.h) / f64::from(ht),
+            65535.0 * frac(p.area.w) / f64::from(dw.max(1)),
+            65535.0 * frac(p.area.h) / f64::from(dh.max(1)),
         ],
         centre: p.area.map(0, 0, (w, ht)),
     }

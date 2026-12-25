@@ -3,10 +3,11 @@
   SPDX-FileCopyrightText: 2026 Ahmet OZER
 -->
 <script lang="ts">
-  // Settings > Camera: on/off, the state in a line, the choices, live figures. Short labels only;
-  // explanations behind the "?" buttons.
+  // Settings > Camera: on/off, a line when something needs saying, the choices. Live figures
+  // behind "Details"; explanations behind the one "?".
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
+  import Fold from './Fold.svelte';
   import {
     FPS_CHOICES,
     QUALITY_LABEL,
@@ -37,7 +38,6 @@
   const st = $derived(camera.status);
   const on = $derived(camera.phase === 'live' || camera.phase === 'asking');
   const live = $derived(camera.phase === 'live');
-  const where = $derived(st?.source === 'helper' ? "USB helper's camera" : st?.source === 'local' ? "this device's USB camera" : '-');
   const target = $derived.by(() => {
     const h = camera.host ?? (st?.host ? { streaming: st.host.streaming, width: st.host.width, height: st.host.height, fps: st.host.fps } : null);
     if (!h) return '-';
@@ -67,14 +67,21 @@
   <HelpTip label="Camera">
     {#snippet head()}<label for="camera-switch">Camera to the target</label>{/snippet}
     {#snippet value()}<input id="camera-switch" type="checkbox" role="switch" checked={on} disabled={!camera.view.usable && !on} onchange={onToggle} data-testid="camera-switch" />{/snippet}
-    Off after every reload. The target sees a USB webcam ("unkvm") and picks its size; pictures go only while it uses the camera. One page at a
-    time: turning it on here takes it from another page.
+    <p>Off after every reload. The target sees a USB webcam ("unkvm") and picks its size; pictures go only while it uses the camera. One page at a
+    time: turning it on here takes it from another page.</p>
+    <p>Capture is what this browser's camera is asked for; the picture sent is scaled to the size the target asks for. Lower frame rate or quality
+    on a slow link. Remembered in this browser.</p>
+    <p>Details. Sent: pictures per second and the last one's size. Delay: time until the device took it.
+    Drops: pictures not used (too large, wrong size, no destination, link busy).</p>
   </HelpTip>
-  <p class="state" class:warn={camera.phase === 'denied' || camera.phase === 'error' || camera.phase === 'taken' || !!camera.refused} role="status" data-testid="camera-detail">
-    <b>{camera.view.title}</b>{#if camera.view.detail}: {camera.view.detail}{/if}
-  </p>
+  <!-- Only what the switch cannot say (asking, blocked, taken, target not using it). -->
+  {#if !camera.view.plain}
+    <p class="state" class:warn={camera.phase === 'denied' || camera.phase === 'error' || camera.phase === 'taken' || !!camera.refused} role="status" data-testid="camera-detail">
+      <b>{camera.view.title}</b>{#if camera.view.detail}: {camera.view.detail}{/if}
+    </p>
+  {/if}
   {#if camera.devices.length > 1}
-    <label class="row">
+    <label class="row wide">
       <span>Camera</span>
       <select value={camera.prefs.deviceId} onchange={(e) => setPrefs({ deviceId: e.currentTarget.value })} data-testid="camera-device">
         <option value="">Default</option>
@@ -103,36 +110,28 @@
     </label>
   </div>
   {#if st}
-    <dl data-testid="camera-figures">
-      <div><dt>Goes to</dt><dd>{where}</dd></div>
-      <div><dt>Target</dt><dd>{target}</dd></div>
-      <div><dt>Sent</dt><dd>{sent}</dd></div>
-      <div><dt>Delay</dt><dd>{delay}</dd></div>
-      <div><dt>Drops</dt><dd>{drops}</dd></div>
-    </dl>
+    <Fold label="Details" summary={live && target !== '-' ? `target: ${target}` : ''} testid="camera-details">
+      <dl class="figs" data-testid="camera-figures">
+        <dt>Target uses</dt><dd>{target}</dd>
+        <dt>Sent</dt><dd>{sent}</dd>
+        <dt>Delay</dt><dd>{delay}</dd>
+        <dt>Drops</dt><dd>{drops}</dd>
+      </dl>
+    </Fold>
   {/if}
-  <HelpTip label="Camera choices">
-    {#snippet head()}<span>Choices and figures</span>{/snippet}
-    Capture is what this browser's camera is asked for; the picture sent is scaled to the size the target asks for. Lower frame rate or quality
-    on a slow link. Remembered in this browser. Sent: pictures per second and the last one's size. Delay: time until the device took it.
-    Drops: pictures not used (too large, wrong size, no destination, link busy).
-  </HelpTip>
   {/if}
 </div>
 
 <style>
-  .cam { display: grid; gap: 10px; }
-  .row { display: grid; gap: 4px; min-width: 0; }
+  .cam { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .row { display: grid; gap: 2px; min-width: 0; }
+  .row.wide { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; }
   .row span { color: var(--muted); font-size: 0.8rem; }
   input[type='checkbox'] { width: 28px; height: 28px; accent-color: var(--accent); }
-  select { min-height: 44px; min-width: 0; width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
+  select { min-height: var(--ctl, 44px); min-width: 0; width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
   .state { margin: 0; font-size: 0.85rem; overflow-wrap: anywhere; }
   .state b { font-weight: 600; }
   .state.warn { color: var(--warn); }
-  dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0; }
-  dl div { padding: 6px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
-  dt { color: var(--muted); font-size: 0.75rem; }
-  dd { margin: 0; font: 600 0.8rem/1.3 var(--mono); overflow-wrap: anywhere; }
-  .cam :global(.helprow) { min-height: 44px; }
+  .cam :global(.helprow) { min-height: var(--ctl, 44px); }
 </style>

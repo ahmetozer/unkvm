@@ -18,8 +18,9 @@
 //!   Relative pointer: deltas whose sum is zero per circle, and the part of a circle already
 //!   sent is undone when it stops, so nothing drifts. Buttons are never pressed.
 
-use super::{HidBackend, HidEvent};
+use super::{HidBackend, HidEvent, MouseButton};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant};
@@ -203,6 +204,8 @@ struct State {
     streaming: bool,
     geo: Geometry,
     last_input: Instant,
+    /// Mouse buttons a user holds down: no circle meanwhile (it would drag).
+    held: HashSet<MouseButton>,
     /// The last absolute position a user's move put the pointer at.
     last_abs: Option<(i16, i16)>,
     run: Option<Run>,
@@ -260,6 +263,22 @@ fn undo_rel(sent: (i32, i32)) -> Vec<HidEvent> {
     out
 }
 
+fn track_buttons(held: &mut HashSet<MouseButton>, ev: &HidEvent) {
+    match *ev {
+        HidEvent::MouseButton { button, down: true } => {
+            held.insert(button);
+        }
+        HidEvent::MouseButton {
+            button,
+            down: false,
+        } => {
+            held.remove(&button);
+        }
+        HidEvent::Clear => held.clear(),
+        _ => {}
+    }
+}
+
 fn apply(hid: &dyn HidBackend, ev: HidEvent) {
     match ev {
         HidEvent::MouseAbs { x, y } => hid.mouse_abs(x, y),
@@ -279,6 +298,7 @@ impl KeepAwake {
             geo: Geometry::default(),
             last_input: Instant::now(),
             last_abs: None,
+            held: HashSet::new(),
             run: None,
             remote: Remote::Disconnected,
         };
@@ -455,13 +475,22 @@ impl KeepAwake {
     pub fn user_input(&self, ev: Option<&HidEvent>) {
         let mut s = self.lock();
         s.last_input = Instant::now();
-        if let Some(HidEvent::MouseAbs { x, y }) = ev {
-            s.last_abs = Some((*x, *y));
+        if let Some(ev) = ev {
+            track_buttons(&mut s.held, ev);
+            if let HidEvent::MouseAbs { x, y } = ev {
+                s.last_abs = Some((*x, *y));
+            }
         }
         if s.run.is_some() {
             self.stop(&mut s);
             self.publish(&s);
         }
+    }
+
+    /// A release the server itself sends for a client that went away: the button is no longer
+    /// held, but it is not input (the idle time runs on).
+    pub fn released(&self, ev: &HidEvent) {
+        track_buttons(&mut self.lock().held, ev);
     }
 
     fn wanted(s: &State, now: Instant) -> bool {
@@ -470,7 +499,7 @@ impl KeepAwake {
             Mode::OnStream => s.streaming,
             Mode::Always => true,
         };
-        on && now.saturating_duration_since(s.last_input) >= s.settings.idle()
+        on && s.held.is_empty() && now.saturating_duration_since(s.last_input) >= s.settings.idle()
     }
 
     /// One timer step: start, move one step, or stop.
@@ -670,6 +699,28 @@ mod tests {
         run_for(Duration::from_secs(20)).await;
         assert!(ka.status_now().active);
         assert!(mock.events().len() > n + 50, "{}", mock.events().len() - n);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_button_is_input() {
+        let mock = Arc::new(MockHid::new());
+        let ka = KeepAwake::new(Some(mock.clone()), on(Mode::Always));
+        let _t = ka.spawn();
+        let button = |down| HidEvent::MouseButton {
+            button: MouseButton::Left,
+            down,
+        };
+        ka.user_input(Some(&button(true)));
+        run_for(Duration::from_secs(60)).await;
+        assert!(mock.events().is_empty(), "no circle while dragging");
+        ka.user_input(Some(&button(false)));
+        run_for(Duration::from_secs(11)).await;
+        assert!(ka.status_now().active);
+        // Released by the server for a client that left.
+        ka.user_input(Some(&button(true)));
+        ka.released(&HidEvent::Clear);
+        run_for(Duration::from_secs(11)).await;
+        assert!(ka.status_now().active);
     }
 
     #[tokio::test(start_paused = true)]

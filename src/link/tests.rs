@@ -60,12 +60,20 @@ async fn primary(browsers: bool) -> Primary {
 }
 
 async fn primary_on(browsers: bool, rtc: WebRtc) -> Primary {
+    primary_cfg(
+        browsers,
+        rtc,
+        LinkConfig {
+            accept: true,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+async fn primary_cfg(browsers: bool, rtc: WebRtc, cfg: LinkConfig) -> Primary {
     str0m::crypto::from_feature_flags().install_process_default();
     let id = Identity::derive(&rcgen::KeyPair::generate().unwrap().serialize_der()).unwrap();
-    let cfg = LinkConfig {
-        accept: true,
-        ..Default::default()
-    };
     let (link, rx) = LinkPrimary::new(&cfg, &helper_plan(&cfg));
     tokio::spawn(link.clone().run(rx));
     let (btx, brx) = tokio::sync::mpsc::channel(4);
@@ -115,6 +123,8 @@ fn helper_for(p: &Primary, key: LinkKey) -> (Helper, Arc<MockHid>) {
         hid_reset: true,
         keep_awake: true,
         media: None,
+        digitizer: true,
+        config_path: None,
     };
     h.ctrl.start_keep_awake(false);
     (h, mock)
@@ -162,8 +172,21 @@ impl Lcg {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ten_thousand_events_arrive_in_order() {
-    let p = primary(false).await;
+    // The helper's watchdog releases everything when its control loop hears nothing for
+    // `watchdog_ms`; a runner that stalls the process for a second (CI) would fire it and add
+    // key-ups. That is the watchdog working (tested on its own), not reordering: give it 60 s.
+    let p = primary_cfg(
+        false,
+        WebRtc::start_for_tests(pipeline()),
+        LinkConfig {
+            accept: true,
+            watchdog_ms: 60_000,
+            ..Default::default()
+        },
+    )
+    .await;
     let (h, mock) = helper_for(&p, LinkKey::of(&p.id, 0));
+    let releases = h.releases.clone();
     let task = tokio::spawn(helper::run(h));
     let up = wait_online(&p.link, true, Duration::from_secs(10))
         .await
@@ -289,6 +312,11 @@ async fn ten_thousand_events_arrive_in_order() {
         ev.first(),
         Some(&HidEvent::Clear),
         "a new link starts released"
+    );
+    assert_eq!(
+        releases.load(Ordering::Relaxed),
+        0,
+        "the helper's watchdog fired"
     );
     assert_eq!(kb_of(&ev), sent_kb, "keys and buttons exact and in order");
     let (mut rx, mut ry, mut w) = (0i64, 0i64, 0i64);

@@ -92,12 +92,14 @@ describe('Settings > Remote access', () => {
       },
       'remote',
     );
-    expect(h).toContain('remote access is on');
+    expect(h).toContain('data-testid="remote-enabled"');
     expect(h).toContain('saved in this browser 2 min ago');
     expect(h).toContain('203.0.113.7:61234 (udp, stun)');
     expect(h).toContain('failed: The device did not answer., 5 s ago');
     expect(h).toContain('reached from outside');
-    expect(h).toContain('Forget this device');
+    expect(h).toContain('Forget saved address');
+    // The rows are behind one closed line.
+    expect(h).toMatch(/aria-expanded="false"[^>]*data-testid="remote-details"/);
     expect(h).toContain('remembered until');
   });
   it('off on the device, with the reason', () => {

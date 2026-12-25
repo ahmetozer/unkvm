@@ -4,23 +4,27 @@
 -->
 <script lang="ts">
   // Settings > Input > Pointer: absolute or relative pointer, the relative pointer's lock, and the
-  // part of the target's absolute range the captured display covers (several displays). Kept on
-  // the device for every viewer (lib/pointer.ts); the lock is this browser's.
+  // part of the target's absolute range the captured display covers (several displays), and whether
+  // the pointer goes through the picture inside black bars (a mirrored tablet). Kept on the device for
+  // every viewer (lib/pointer.ts); the lock is this browser's.
   import type { ControlState } from '../lib/control';
   import type { InputController } from '../lib/input';
-  import { FULL, PRESETS, areaFromPixels, areaProblem, presetOf, putPointer, round2, type Area, type PointerMode } from '../lib/pointer';
+  import { FULL, PRESETS, areaFromPixels, areaProblem, presetOf, putPointer, round2, type Area, type BarsMode, type PointerMode } from '../lib/pointer';
+  import { barsOn, barsText } from '../lib/bars';
   import HelpTip from './HelpTip.svelte';
+  import Fold from './Fold.svelte';
 
   let { control, input = null }: { control: ControlState; input?: InputController | null } = $props();
 
   const info = $derived(control.pointer ?? null);
   const area = $derived<Area>(info?.area ?? FULL);
   const preset = $derived(presetOf(area));
+  const v = $derived(control.video);
+  const bars = $derived(barsOn(info?.content, v && v.width > 0 ? { width: v.width, height: v.height } : null));
   // svelte-ignore state_referenced_locally
   const lock = input?.pointerLock;
 
   let busy = $state(false);
-  let note = $state('');
   let error = $state('');
   let custom = $state(false);
   let draft = $state<Area>([...FULL]);
@@ -28,14 +32,12 @@
   const draftProblem = $derived(areaProblem(draft));
   const fromPx = $derived(areaFromPixels({ w: px.dw, h: px.dh }, { x: px.x, y: px.y, w: px.w, h: px.h }));
 
-  async function save(patch: { mode?: PointerMode; area?: Area }) {
+  async function save(patch: { mode?: PointerMode; area?: Area; bars?: BarsMode }) {
     busy = true;
     error = '';
-    note = '';
     const r = await putPointer(patch);
     busy = false;
     if (!r.ok) error = r.error ?? 'Not changed.';
-    else note = r.saved ? 'Saved on the device.' : 'Applied until the device restarts (its disk is read-only).';
   }
 
   function pick(id: string) {
@@ -57,18 +59,18 @@
 <div class="pointer" data-testid="pointer-section">
   <HelpTip label="Pointer">
     {#snippet head()}<span>Pointer</span>{/snippet}
+    {#snippet value()}
+      <span class="chips" role="radiogroup" aria-label="Pointer">
+        {#each [['absolute', 'Absolute'], ['relative', 'Relative']] as [m, name] (m)}
+          <button class="chip" role="radio" aria-checked={info?.absolute === (m === 'absolute')} class:sel={info?.absolute === (m === 'absolute')}
+            disabled={busy || !info?.switchable} onclick={() => save({ mode: m as PointerMode })} data-testid="pointer-{m}">{name}</button>
+        {/each}
+      </span>
+    {/snippet}
     Absolute puts the target's pointer where you point. Relative moves it by your own mouse's travel, like a
     plain mouse; use it when the target maps the absolute pointer to another display than the captured one.
     The target always has both; the choice is kept on the device for every viewer.
   </HelpTip>
-  <div class="chips" role="radiogroup" aria-label="Pointer">
-    {#each [['absolute', 'Absolute', 'goes where you point'], ['relative', 'Relative', 'moves like a mouse']] as [m, name, sub] (m)}
-      <button class="chip" role="radio" aria-checked={info?.absolute === (m === 'absolute')} class:sel={info?.absolute === (m === 'absolute')}
-        disabled={busy || !info?.switchable} onclick={() => save({ mode: m as PointerMode })} data-testid="pointer-{m}">
-        {name}<small>{sub}</small>
-      </button>
-    {/each}
-  </div>
   {#if info && !info.switchable}<p class="why">This device's HID has one kind of pointer ({info.absolute ? 'absolute' : 'relative'}).</p>{/if}
 
   {#if info && !info.absolute && lock && input}
@@ -79,6 +81,25 @@
       then follows exactly. Off: your pointer stays visible and its moves are sent as they happen, so at the picture's
       edges the two pointers can drift apart (move out and back in to line them up). This browser remembers it.
     </HelpTip>
+  {/if}
+
+  {#if info?.bars && info.absolute}
+    <HelpTip label="Black bars">
+      {#snippet head()}<span>Black bars</span>{/snippet}
+      {#snippet value()}
+        <span class="chips" role="radiogroup" aria-label="Black bars">
+          {#each [['auto', 'Auto'], ['off', 'Off']] as [m, name] (m)}
+            <button class="chip" role="radio" aria-checked={info.bars === m} class:sel={info.bars === m}
+              disabled={busy} onclick={() => save({ bars: m as BarsMode })} data-testid="pointer-bars-{m}">{name}</button>
+          {/each}
+        </span>
+      {/snippet}
+      A tablet or phone mirrored over HDMI fills only part of the captured frame, with black bars beside or above
+      it, and takes the absolute pointer over its own screen. Auto: the device finds the bars and puts the pointer
+      through the picture inside them, so it lands under yours across the whole width. Off: the whole frame is the
+      target's screen (if dark edges of the target's own picture are ever taken for bars).
+    </HelpTip>
+    <p class="why" data-testid="pointer-bars-now">Now: {barsText(bars)}{bars && info.bars === 'off' ? ' (not used)' : ''}</p>
   {/if}
 
   <HelpTip label="Captured display">
@@ -105,8 +126,7 @@
         <label>{l} %<input type="number" min="0" max="100" step="0.01" bind:value={draft[i]} /></label>
       {/each}
     </div>
-    <details>
-      <summary>From the target's display settings</summary>
+    <Fold label="From the target's display settings">
       <div class="grid">
         <label>Desktop width px<input type="number" min="0" bind:value={px.dw} /></label>
         <label>Desktop height px<input type="number" min="0" bind:value={px.dh} /></label>
@@ -119,21 +139,24 @@
       <button class="text" disabled={!fromPx} onclick={() => fromPx && (draft = [...fromPx])} data-testid="pointer-from-px">
         {fromPx ? `Use ${fromPx.map(round2).join(', ')} %` : 'Enter the sizes'}
       </button>
-    </details>
+    </Fold>
     {#if draftProblem}<p class="err">{draftProblem}</p>{/if}
     <div class="actions">
       <button class="text" onclick={() => (custom = false)}>Cancel</button>
       <button class="text" disabled={busy || !!draftProblem} onclick={async () => { await save({ area: draft.map(round2) as Area }); if (!error) custom = false; }} data-testid="pointer-apply">Apply</button>
     </div>
   {/if}
-  {#if error}<p class="err" role="alert">{error}</p>{:else if note}<p class="why" role="status">{note}</p>{/if}
+  {#if error}<p class="err" role="alert">{error}</p>{/if}
 </div>
 
 <style>
   .pointer { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
-  .chips { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  /* The choices sit on the label's line; narrow screens wrap them below it. */
+  .pointer :global(.helprow) { flex-wrap: wrap; row-gap: 6px; }
+  .chips { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .chips .chip { justify-items: center; text-align: center; padding: 6px 12px; font-size: 0.85rem; }
   .chip {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 8px 10px;
     display: grid;
     justify-items: start;
@@ -146,10 +169,9 @@
     cursor: pointer;
   }
   .chip:disabled { opacity: 0.6; cursor: default; }
-  .chip small { color: var(--muted); font-size: 0.75rem; }
   .chip.sel { border-color: var(--accent); color: var(--accent); }
   select, input[type='number'] {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 0 8px;
     background: var(--panel-2);
     border: 1px solid var(--line);
@@ -160,11 +182,9 @@
   input[type='number'] { width: 100%; box-sizing: border-box; }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
   .grid label { display: grid; gap: 2px; color: var(--muted); font-size: 0.8rem; }
-  details { display: grid; gap: 6px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; min-height: 32px; }
   .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   button.text {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 0 12px;
     background: var(--panel-2);
     border: 1px solid var(--line);

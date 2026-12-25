@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ahmet OZER
 
 import { describe, expect, it } from 'vitest';
-import { indicatorShown, putKeepAwake, shownInfo, settingsProblem, statusText, type KeepAwakeInfo } from './keepawake';
+import { buttonText, indicatorShown, nextMode, putKeepAwake, shownInfo, settingsProblem, statusNews, statusText, type KeepAwakeInfo } from './keepawake';
 import { ControlClient } from './control';
 
 const info = (over: Partial<KeepAwakeInfo> = {}, st: Partial<KeepAwakeInfo['status']> = {}): KeepAwakeInfo => ({
@@ -22,6 +22,19 @@ describe('keep-awake', () => {
     expect(statusText(info({ mode: 'on_stream' }, { streaming: true }))).toContain('Starts after');
     const old = 'The USB helper runs unkvm 0.1.0, which does not support keep-awake; update unkvm on the helper';
     expect(statusText(info({}, { supported: false, by: 'helper', note: old }))).toBe(old);
+    // The toolbar button's cycle and words.
+    expect([nextMode('off'), nextMode('on_stream'), nextMode('always')]).toEqual(['on_stream', 'always', 'off']);
+    expect(buttonText(info({ mode: 'off' }))).toBe('Keep awake is off: the target may sleep. Press for While streaming.');
+    expect(buttonText(info({ mode: 'always' }, { active: true }))).toContain('Moving now; any input stops it. Press for Off.');
+    expect(buttonText(info({ mode: 'on_stream' }, { supported: false, note: old }))).toContain(`${old} Press for Always.`);
+    // Shown only when it says more than the mode buttons and the idle field do.
+    expect(statusNews(null)).toBe(true);
+    expect(statusNews(info({ mode: 'off' }))).toBe(false);
+    expect(statusNews(info())).toBe(false);
+    expect(statusNews(info({}, { active: true }))).toBe(true);
+    expect(statusNews(info({ mode: 'on_stream' }))).toBe(true);
+    expect(statusNews(info({ mode: 'on_stream' }, { streaming: true }))).toBe(false);
+    expect(statusNews(info({}, { supported: false, by: 'helper', note: old }))).toBe(true);
   });
   it('shows the toolbar indicator only while it moves', () => {
     expect(indicatorShown(null)).toBe(false);
@@ -44,7 +57,7 @@ describe('keep-awake', () => {
       return new Response(JSON.stringify({ ...info(), saved: true }), { status: 200 });
     }) as unknown as typeof fetch;
     const r = await putKeepAwake({ mode: 'always' }, ok);
-    expect(r).toMatchObject({ ok: true, saved: true });
+    expect(r).toMatchObject({ ok: true });
     expect(JSON.parse(body)).toEqual({ mode: 'always' });
     const bad = (async () => new Response(JSON.stringify({ error: 'radius must be 1 to 50 pixels' }), { status: 400 })) as unknown as typeof fetch;
     expect(await putKeepAwake({ radius: 99 }, bad)).toEqual({ ok: false, error: 'radius must be 1 to 50 pixels' });

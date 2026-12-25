@@ -162,6 +162,9 @@ struct Shared {
 pub struct Sink {
     sh: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// For [`Sink::resume`]: the frames in `bFrameIndex` order and the endpoint's maxpacket.
+    frames: Vec<FrameSpec>,
+    maxpacket: u32,
 }
 
 impl Sink {
@@ -182,16 +185,54 @@ impl Sink {
             }),
             window: Mutex::new(Window::default()),
         });
-        let s2 = sh.clone();
-        let controls = Controls::new(frames, maxpacket);
+        let me = Arc::new(Self {
+            sh,
+            thread: Mutex::new(None),
+            frames,
+            maxpacket,
+        });
+        me.spawn(io);
+        me
+    }
+
+    fn spawn(&self, io: Box<dyn UvcIo>) {
+        let s2 = self.sh.clone();
+        let controls = Controls::new(self.frames.clone(), self.maxpacket);
         let thread = std::thread::Builder::new()
             .name("uvc".into())
             .spawn(move || Loop::new(io, controls, s2).run())
             .expect("spawn the UVC thread");
-        Arc::new(Self {
-            sh,
-            thread: Mutex::new(Some(thread)),
-        })
+        *lock(&self.thread) = Some(thread);
+    }
+
+    /// Stop the thread and close the device, as at shutdown (no STREAMOFF while the host
+    /// streams), before the gadget is unbound for a re-plug; [`Sink::resume`] starts it again
+    /// on the new node. The same `Sink` stays with whoever holds it.
+    pub fn pause(&self) {
+        self.stop();
+        self.sh.state.send_replace(HostState::default());
+        let mut st = lock(&self.sh.status);
+        st.streaming = false;
+        st.state = "waiting".into();
+    }
+
+    /// Serve the camera again on `io` (the node of the function bound again).
+    pub fn resume(&self, io: Box<dyn UvcIo>) {
+        self.stop();
+        self.sh.stop.store(false, Ordering::Release);
+        {
+            let mut st = lock(&self.sh.status);
+            st.device = io.describe();
+            st.error = None;
+        }
+        self.spawn(io);
+    }
+
+    /// The camera could not be served again: say why (`GET /api/camera`, the helper's health).
+    pub fn fail(&self, why: String) {
+        let mut st = lock(&self.sh.status);
+        st.state = "error".into();
+        st.error = Some(why);
     }
 
     /// The newest frame from the browser; the thread sends it at the next tick. Refused when

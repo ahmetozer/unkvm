@@ -33,7 +33,7 @@ describe('pointer area', () => {
       return { ok: true, status: 200, json: async () => ({ mode: 'default', area: [50, 0, 50, 100], switchable: true, absolute: true, saved: true }) };
     }) as unknown as typeof fetch);
     expect(JSON.parse(body)).toEqual({ area: [50, 0, 50, 100] });
-    expect(ok).toMatchObject({ ok: true, saved: true, info: { area: [50, 0, 50, 100] } });
+    expect(ok).toMatchObject({ ok: true, info: { area: [50, 0, 50, 100] } });
     const bad = await putPointer({ area: [60, 0, 50, 100] }, (async () => ({ ok: false, status: 400, json: async () => ({ error: 'area must be' }) })) as unknown as typeof fetch);
     expect(bad).toEqual({ ok: false, error: 'area must be' });
     const down = await putPointer({ mode: 'relative' }, (async () => { throw new Error('x'); }) as unknown as typeof fetch);

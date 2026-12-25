@@ -4,36 +4,22 @@
 //! `GET`/`PUT /api/hid/pointer`: the pointer settings ([`crate::hid::pointer`]) shared by every
 //! viewer. Applied in memory at once and published to every control socket (`pointer` message,
 //! and `hid` with the resulting `mouse_absolute`), then saved into the config file (`[hid]
-//! pointer`, `pointer_area`) unless its filesystem is read-only, like the video settings.
+//! pointer`, `pointer_area`, `pointer_bars`) by the web UI's Save, like the video settings.
+//! The message also carries the black bars found on the picture now (`content`).
 
 use super::{Control, Inner};
-use crate::hid::pointer::{Area, PointerMode, PointerSettings};
+use crate::hid::pointer::{Area, BarsMode, PointerMode, PointerSettings};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
-/// Where the settings are saved.
+/// One request at a time changes the settings (`src/web/save.rs` writes them to the config file).
+#[derive(Default)]
 pub(super) struct Store {
-    pub config_path: Option<PathBuf>,
-    pub read_only: crate::state::ReadOnlyCheck,
-    /// One request at a time: memory and file stay in the same order.
     pub put: tokio::sync::Mutex<()>,
-    pub save_warned: std::sync::atomic::AtomicBool,
-}
-
-impl Default for Store {
-    fn default() -> Self {
-        Self {
-            config_path: None,
-            read_only: std::sync::Arc::new(|_: &std::path::Path| false),
-            put: Default::default(),
-            save_warned: Default::default(),
-        }
-    }
 }
 
 /// The `pointer` message and the GET answer.
@@ -46,6 +32,11 @@ pub struct PointerInfo {
     pub switchable: bool,
     /// The page drives the absolute pointer.
     pub absolute: bool,
+    /// Whether the pointer is mapped through the picture inside black bars.
+    pub bars: BarsMode,
+    /// The picture inside the black bars found now (`{width, height, x, y, w, h}`, pixels of
+    /// a `width` x `height` frame), or null: none found. Reported in either `bars` mode.
+    pub content: Option<crate::video::bars::Content>,
 }
 
 impl PointerInfo {
@@ -55,6 +46,8 @@ impl PointerInfo {
             area: s.area.percent(),
             switchable: hid.mouse_switchable,
             absolute: s.absolute(hid.mouse_absolute, hid.mouse_switchable),
+            bars: s.bars,
+            content: s.content,
         }
     }
 }
@@ -69,12 +62,15 @@ pub(super) async fn get_pointer(State(ctrl): State<Control>) -> Json<Value> {
     Json(describe(&ctrl.0))
 }
 
-#[derive(Deserialize)]
+/// The settings to change; the others stay.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Patch {
-    mode: Option<PointerMode>,
+pub struct Patch {
+    pub mode: Option<PointerMode>,
     /// `[x, y, width, height]` in percent of the target's absolute range.
-    area: Option<[f64; 4]>,
+    pub area: Option<[f64; 4]>,
+    /// `"auto"`: through the picture inside black bars; `"off"`: the whole frame.
+    pub bars: Option<BarsMode>,
 }
 
 fn bad(msg: &str) -> Response {
@@ -86,67 +82,62 @@ pub(super) async fn put_pointer(
     body: Result<Json<Patch>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(Json(patch)) = body else {
-        return bad("expected {\"mode\": \"default\" | \"absolute\" | \"relative\", \"area\": [x, y, w, h]}");
+        return bad("expected {\"mode\": \"default\" | \"absolute\" | \"relative\", \"area\": [x, y, w, h], \"bars\": \"auto\" | \"off\"}");
     };
-    let inner = &*ctrl.0;
+    match ctrl.set_pointer(patch).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+impl Control {
+    /// The pointer settings in force.
+    pub fn pointer_settings(&self) -> PointerSettings {
+        *self.0.pointer.borrow()
+    }
+
+    /// The pointer settings and what they give now, as `GET /api/hid/pointer` answers.
+    pub fn pointer_info(&self) -> Value {
+        describe(&self.0)
+    }
+
+    /// `PUT /api/hid/pointer` (and the MCP tool): apply in memory and tell every viewer.
+    pub async fn set_pointer(&self, patch: Patch) -> Result<Value, String> {
+        apply(&self.0, patch).await
+    }
+}
+
+async fn apply(inner: &Inner, patch: Patch) -> Result<Value, String> {
     let area = match patch.area.map(Area::from_percent) {
         None => None,
         Some(Some(a)) => Some(a),
         Some(None) => {
-            return bad("area must be [x, y, width, height] in percent: 0 to 100, at least 1 a side, x + width and y + height at most 100")
+            return Err("area must be [x, y, width, height] in percent: 0 to 100, at least 1 a side, x + width and y + height at most 100".into())
         }
     };
     let store = &inner.pointer_store;
     let _one = store.put.lock().await;
-    let mut new: PointerSettings = *inner.pointer.borrow();
-    if let Some(m) = patch.mode {
-        new.mode = m;
-    }
-    if let Some(a) = area {
-        new.area = a;
-    }
+    let mut new = PointerSettings::default();
     inner.pointer.send_if_modified(|s| {
-        let changed = *s != new;
-        *s = new;
-        changed
+        // In place: the bars found (`content`) may change meanwhile.
+        let before = *s;
+        if let Some(m) = patch.mode {
+            s.mode = m;
+        }
+        if let Some(a) = area {
+            s.area = a;
+        }
+        if let Some(b) = patch.bars {
+            s.bars = b;
+        }
+        new = *s;
+        *s != before
     });
     tracing::info!(
-        "hid: pointer {}, area {:?} %",
+        "hid: pointer {}, area {:?} %, bars {}",
         new.mode.name(),
-        new.area.percent()
+        new.area.percent(),
+        new.bars.name()
     );
-    let cp = store.config_path.clone();
-    let ro = store.read_only.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        crate::state::save_keys(cp.as_deref(), &*ro, |doc| {
-            use toml_edit::{value, Array};
-            crate::config::set_key(doc, "hid", "pointer", value(new.mode.name()));
-            let mut a = Array::new();
-            for v in new.area.percent() {
-                a.push(v);
-            }
-            crate::config::set_key(doc, "hid", "pointer_area", value(a));
-        })
-    })
-    .await
-    .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
-    let failed = matches!(saved, crate::state::Saved::Failed(_));
-    if crate::state::first_failure(&store.save_warned, !failed) {
-        if let crate::state::Saved::Failed(why) = &saved {
-            tracing::warn!("hid: pointer settings are applied but could not be saved ({why})");
-        }
-    }
-    let mut r = describe(inner);
-    match &saved {
-        crate::state::Saved::Config => r["saved"] = json!(true),
-        crate::state::Saved::ReadOnly => {
-            r["saved"] = json!(false);
-            r["read_only"] = json!(true);
-        }
-        crate::state::Saved::Failed(why) => {
-            r["saved"] = json!(false);
-            r["save_error"] = json!(why);
-        }
-    }
-    Json(r).into_response()
+    Ok(describe(inner))
 }

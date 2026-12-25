@@ -57,6 +57,8 @@ fn apply(hid: &dyn HidBackend, ev: HidEvent) {
         HidEvent::MouseAbs { x, y } => hid.mouse_abs(x, y),
         HidEvent::MouseRel { dx, dy } => hid.mouse_rel(dx, dy),
         HidEvent::Wheel { dy } => hid.wheel(dy),
+        HidEvent::Pen(s) => hid.pen(s),
+        HidEvent::Touch(f) => hid.touch(f),
         HidEvent::Clear => hid.clear(),
     }
 }

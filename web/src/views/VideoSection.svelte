@@ -3,9 +3,10 @@
   SPDX-FileCopyrightText: 2026 Ahmet OZER
 -->
 <script lang="ts">
-  // Settings > Video: mode, presets, bitrate cap, frame rate limit, Auto, the cap / network /
-  // encoder figures, the limits of "Lowest latency" and the capture mode. Everything is a
-  // control of at least 44 px; the figures come from the panel's stats poll.
+  // Settings > Video: mode, presets, bitrate cap, frame rate limit, Auto, the limits of "Lowest
+  // latency", the capture mode and the picture shape. The cap / network / encoder figures (from
+  // the panel's stats poll) are behind "Live figures"; a line says why the rate is lower than
+  // the cap only when it is.
   import {
     fmtKbps,
     matchPreset,
@@ -22,6 +23,7 @@
   import CaptureSection from './CaptureSection.svelte';
   import ViewerLimits from './ViewerLimits.svelte';
   import HelpTip from './HelpTip.svelte';
+  import Fold from './Fold.svelte';
 
   let {
     mode,
@@ -69,24 +71,15 @@
   {#if mode.available}
     <div class="modes" role="radiogroup" aria-label="Video mode">
       <button class="chip" role="radio" aria-checked={mode.pref === 'h264'} class:sel={mode.pref === 'h264'} onclick={() => setMode('h264')}>
-        {codec ? `WebRTC (${codec})` : 'WebRTC'}<small>presets below</small>
+        {codec ? `WebRTC (${codec})` : 'WebRTC'}<small>least bandwidth</small>
       </button>
       <button class="chip" role="radio" aria-checked={mode.pref === 'mjpeg'} class:sel={mode.pref === 'mjpeg'} onclick={() => setMode('mjpeg')}>
         Lowest latency<small>JPEG frames as captured</small>
       </button>
     </div>
-    {#if mode.active === 'mjpeg'}
-      <HelpTip label="Lowest latency">
-        {#snippet head()}<span>Lowest latency</span>{/snippet}
-        <p>The capture device's JPEG frames go straight to this browser: no encoding on the device, several times the bandwidth of H.264. Use the limits below on a slow link.</p>
-        {#if remote}
-          <p data-testid="mjpeg-remote">Over remote access the pictures travel in the connection's data channel. Set a bandwidth limit below the upload speed of the device's internet connection; if far too little gets through, the page switches to H.264.</p>
-        {/if}
-      </HelpTip>
-    {/if}
   {/if}
   {#if mode.active === 'mjpeg'}
-    <ViewerLimits {limits} stats={mjpegStats} onChange={setLimits} />
+    <ViewerLimits {limits} stats={mjpegStats} onChange={setLimits} {remote} />
   {:else if settings}
     <div class="presets" role="group" aria-label="Presets">
       {#each settings.presets as p}
@@ -95,7 +88,7 @@
         </button>
       {/each}
     </div>
-    <label class="row">
+    <label class="row slider">
       <span>Bitrate cap <b>{fmtKbps(cap)}</b></span>
       <input
         type="range"
@@ -123,48 +116,59 @@
     </label>
   {/if}
   {#if mode.active !== 'mjpeg'}
-    <dl>
-      <div><dt>Cap</dt><dd>{fmtKbps(view.capKbps)}</dd></div>
-      <div><dt>Network</dt><dd>{fmtKbps(view.estimateKbps)}</dd></div>
-      <div><dt>Encoder</dt><dd>{fmtKbps(view.measuredKbps)}</dd></div>
-    </dl>
-    <p class="why">
-      {reasonText(view)}{#if view.effectiveKbps !== null && view.reason !== 'cap'}: set to {fmtKbps(view.effectiveKbps)}{/if}
-    </p>
+    <!-- Only what the controls above do not say: the network, not the cap, sets the rate. -->
+    {#if view.reason === 'estimate' || view.reason === 'floor'}
+      <p class="why" role="status" data-testid="rate-reason">
+        {reasonText(view)}{#if view.effectiveKbps !== null}: set to {fmtKbps(view.effectiveKbps)}{/if}
+      </p>
+    {/if}
     {#if view.sharedLimit}
       <p class="why">{view.viewers} viewers share one encoder; the slowest connection sets the rate for all.</p>
     {/if}
+    <Fold label="Live figures" summary={view.measuredKbps === null ? '' : `sending ${fmtKbps(view.measuredKbps)}`} testid="rate-figures">
+      <dl class="figs">
+        <dt>Cap in force</dt><dd>{fmtKbps(view.capKbps)}{#if view.reason === 'cap'} (your cap){/if}</dd>
+        <dt>Network estimate</dt><dd>{fmtKbps(view.estimateKbps)}</dd>
+        <dt>Encoder output</dt><dd>{fmtKbps(view.measuredKbps)}</dd>
+      </dl>
+    </Fold>
   {/if}
-  <CaptureSection {onNote} />
-  <div class="shape" data-testid="picture-shape">
-    <HelpTip label="Picture shape">
-      {#snippet head()}<span>Picture shape</span>{/snippet}
-      {#snippet value()}<b data-testid="shape-now">{shapeText}</b>{/snippet}
-      Only changes how this page draws the picture, in both video modes; Off shows the frame as captured. The capture dongle may stretch the screen to fill smaller capture sizes, which squeezes it. Auto measures the screen's shape from black bars in the picture (sampled about once a second, nothing is sent to the device) and remembers it in this browser; until it has measured something it assumes 16:9 when the device offers 16:9 and other sizes and the size in use is not 16:9. Mouse and touch positions stay exact.
-    </HelpTip>
-    <div class="shapes three" role="radiogroup" aria-label="Picture shape">
-      {#each MODES as o}
-        <button class="chip" role="radio" aria-checked={shape.mode === o.value} class:sel={shape.mode === o.value} onclick={() => setShape({ ...shape, mode: o.value })}>{o.label}</button>
-      {/each}
+  <div class="sub">
+    <CaptureSection {onNote} />
+    <div class="shape" data-testid="picture-shape">
+      <HelpTip label="Picture shape">
+        {#snippet head()}<span>Picture shape</span>{/snippet}
+        {#snippet value()}
+          <span class="shapes" role="radiogroup" aria-label="Picture shape">
+            {#each MODES as o}
+              <button class="chip seg" role="radio" aria-checked={shape.mode === o.value} class:sel={shape.mode === o.value} onclick={() => setShape({ ...shape, mode: o.value })}>{o.label}</button>
+            {/each}
+          </span>
+        {/snippet}
+        Only changes how this page draws the picture, in both video modes; Off shows the frame as captured. The capture dongle may stretch the screen to fill smaller capture sizes, which squeezes it. Auto measures the screen's shape from black bars in the picture (sampled about once a second, nothing is sent to the device) and remembers it in this browser; until it has measured something it assumes 16:9 when the device offers 16:9 and other sizes and the size in use is not 16:9. Mouse and touch positions stay exact.
+      </HelpTip>
+      {#if shape.mode === 'manual'}
+        <div class="ratios" role="radiogroup" aria-label="Manual picture shape">
+          {#each RATIOS as o}
+            <button class="chip seg" role="radio" aria-checked={shape.manual === o.value} class:sel={shape.manual === o.value} onclick={() => setShape({ ...shape, manual: o.value })}>{o.label}</button>
+          {/each}
+        </div>
+      {/if}
+      <!-- Auto: what it found. Manual and Off are said by the buttons themselves. -->
+      {#if shape.mode === 'auto'}<p class="why" data-testid="shape-now">Now: {shapeText}</p>{/if}
     </div>
-    {#if shape.mode === 'manual'}
-      <div class="shapes four" role="radiogroup" aria-label="Manual picture shape">
-        {#each RATIOS as o}
-          <button class="chip" role="radio" aria-checked={shape.manual === o.value} class:sel={shape.manual === o.value} onclick={() => setShape({ ...shape, manual: o.value })}>{o.label}</button>
-        {/each}
-      </div>
-    {/if}
   </div>
 </div>
 
 <style>
-  .video { display: grid; gap: 12px; }
+  .video { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .presets, .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
   .chip {
-    min-height: 44px;
-    padding: 8px 10px;
+    min-height: var(--ctl, 44px);
+    padding: 6px 10px;
     display: grid;
     justify-items: start;
+    align-content: center;
     text-align: left;
     background: var(--panel-2);
     border: 1px solid var(--line);
@@ -175,21 +179,21 @@
   }
   .chip small { color: var(--muted); font-size: 0.75rem; }
   .chip.sel { border-color: var(--accent); color: var(--accent); }
+  .chip.seg { justify-items: center; text-align: center; padding: 6px 12px; font-size: 0.85rem; }
   .row { display: grid; gap: 4px; }
-  .row.inline { grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: 44px; }
+  .row.inline { grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: var(--ctl, 44px); }
+  /* Label and value on the left, the slider beside it: one line. */
+  .row.slider { grid-template-columns: minmax(9.5em, auto) minmax(0, 1fr); align-items: center; gap: 10px; }
   .row span { color: var(--muted); }
-  .row b { color: var(--text); font-weight: 600; }
-  input[type='range'] { width: 100%; min-height: 44px; margin: 0; accent-color: var(--accent); }
+  .row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  input[type='range'] { width: 100%; min-height: var(--ctl, 44px); margin: 0; accent-color: var(--accent); }
   input[type='checkbox'] { width: 28px; height: 28px; accent-color: var(--accent); }
-  select { min-height: 44px; min-width: 9em; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
-  dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0; }
-  dl div { padding: 6px; border: 1px solid var(--line); border-radius: 8px; }
-  dt { color: var(--muted); font-size: 0.75rem; }
-  dd { margin: 0; font: 600 0.85rem/1.3 var(--mono); font-variant-numeric: tabular-nums; }
+  select { min-height: var(--ctl, 44px); min-width: 9em; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
   .why { margin: 0; color: var(--muted); font-size: 0.8rem; }
-  .shape { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-  .shapes { display: grid; gap: 6px; }
-  .shapes.three { grid-template-columns: repeat(3, 1fr); }
-  .shapes.four { grid-template-columns: repeat(4, 1fr); }
-  .shapes .chip { padding: 8px 4px; font-size: 0.85rem; }
+  /* Capture and picture shape: about the source, not the stream. */
+  .sub { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .shape { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .shape :global(.helprow) { flex-wrap: wrap; row-gap: 6px; }
+  .shapes { display: inline-flex; gap: 6px; }
+  .ratios { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 </style>

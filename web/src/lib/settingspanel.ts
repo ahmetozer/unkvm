@@ -9,11 +9,12 @@ export const SECTIONS = [
   { id: 'video', title: 'Video' },
   { id: 'sound', title: 'Sound' },
   { id: 'camera', title: 'Camera' },
-  { id: 'processing', title: 'Video processing' },
   { id: 'input', title: 'Input' },
   { id: 'media', title: 'Virtual media' },
-  { id: 'helper', title: 'USB helper' },
+  { id: 'ai', title: 'AI access' },
   { id: 'remote', title: 'Remote access' },
+  { id: 'processing', title: 'Video processing' },
+  { id: 'helper', title: 'USB helper' },
   { id: 'about', title: 'About and status' },
 ] as const;
 export type SectionId = (typeof SECTIONS)[number]['id'];

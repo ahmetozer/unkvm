@@ -225,6 +225,7 @@ struct Server {
     auth: Auth,
     clock: super::resume::tests::TestClock,
     remote: Arc<Remote>,
+    mcp: crate::mcp::Mcp,
 }
 
 #[cfg(feature = "sw-encoder")]
@@ -310,7 +311,23 @@ async fn server_opts(
         "test",
         vec![[320, 240]],
     );
+    let mcp = crate::mcp::Mcp::new(
+        &crate::mcp::McpConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        std::path::Path::new("."),
+        crate::mcp::tools::Deps {
+            ctrl: ctrl.clone(),
+            pipeline: None,
+            video: None,
+            media: crate::media::routes(None),
+        },
+        "https",
+        8443,
+    );
     let state = crate::web::AppState {
+        mcp: Some(mcp.clone()),
         camera: Some(camera.clone()),
         webrtc: Some(rtc.clone()),
         remote: Some(remote.clone()),
@@ -342,6 +359,7 @@ async fn server_opts(
         auth,
         clock,
         remote,
+        mcp,
     }
 }
 
@@ -1654,13 +1672,23 @@ async fn the_switch_is_saved_in_the_config_file_unless_it_is_read_only() {
     )
     .await;
     let c = login(&s).await;
-    // Writable: saved, the rest of the file kept.
+    let load = || crate::config::Config::load(Some(&path)).unwrap();
+    // A change stays in memory until it is saved.
     let (st, v, _) = call(
         &s.app,
         put("/api/remote/settings", Some(&c), r#"{"enabled":false}"#),
     )
     .await;
     assert_eq!(st, 200);
+    assert_eq!(v["persisted"], false);
+    assert_eq!(v["config_enabled"], true);
+    assert_eq!(v["source"], "runtime");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(super::settings::unsaved(&s.remote, &load()).len(), 1);
+    // Writable: saved, the rest of the file kept.
+    let saved = super::settings::save(&s.remote, &load()).await;
+    assert_eq!(saved, crate::state::Saved::Config);
+    let (_, v, _) = call(&s.app, get("/api/remote/settings", Some(&c))).await;
     assert_eq!(v["persisted"], true);
     assert_eq!(v["config_enabled"], false);
     assert_eq!(v["source"], "config");
@@ -1684,9 +1712,10 @@ async fn the_switch_is_saved_in_the_config_file_unless_it_is_read_only() {
     assert_eq!(st, 200);
     assert_eq!(v["enabled"], true);
     assert_eq!(v["persisted"], false);
-    assert_eq!(v["persist_reason"], "read_only");
     assert_eq!(v["source"], "runtime");
     assert_eq!(v["config_enabled"], false);
+    let saved = super::settings::save(&s.remote, &load()).await;
+    assert_eq!(saved, crate::state::Saved::ReadOnly);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     let (_, v, _) = call(&s.app, get("/api/remote/settings", Some(&c))).await;
     assert_eq!(
@@ -1876,4 +1905,67 @@ async fn camera_frames_through_the_tunnel() {
         assert!(Instant::now() < end, "released");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// An MCP pairing request is approved through the remote tunnel, the way a phone on another
+/// network does it: the approval is an ordinary logged-in API call on the `api` channel.
+#[cfg(feature = "sw-encoder")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_pairing_is_approved_through_the_tunnel() {
+    use crate::mcp::hub::LoginState;
+    let s = server().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let hub = s.mcp.hub().clone();
+    let sid = hub
+        .create(
+            crate::mcp::hub::ClientInfo {
+                name: "claude-code".into(),
+                version: "2".into(),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let Some(LoginState::Pending { code, .. }) = hub.login(&sid) else {
+        panic!("no code")
+    };
+    let mut d = dial(opts(s.addr, &s.id));
+    assert!(d.wait_open().await);
+    let approve = serde_json::json!({ "code": code, "scopes": ["view"] }).to_string();
+    // Not logged in through the tunnel: refused.
+    let (st, _, _) = d
+        .request(1, "POST", "/api/mcp/pairing/approve", approve.as_bytes())
+        .await;
+    assert_eq!(st, 401);
+    let (st, _, _) = d
+        .request(
+            2,
+            "POST",
+            "/api/login",
+            format!(r#"{{"password":"{PW}"}}"#).as_bytes(),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (st, _, body) = d.request(3, "GET", "/api/mcp", b"").await;
+    assert_eq!(st, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["pending"][0]["code"], code.as_str());
+    let (st, _, body) = d
+        .request(4, "POST", "/api/mcp/pairing/approve", approve.as_bytes())
+        .await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(matches!(
+        hub.login_state(&sid),
+        Some(LoginState::Authorised(_))
+    ));
+    // `/mcp` itself is not served through the tunnel.
+    let (st, _, _) = d
+        .request(
+            5,
+            "POST",
+            "/mcp",
+            br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        )
+        .await;
+    assert_ne!(st, 200);
 }

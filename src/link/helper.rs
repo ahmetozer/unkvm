@@ -13,8 +13,8 @@
 use super::dialer::{self, Chan, DEvent, DialOpts, DialWriter};
 use super::key::LinkKey;
 use super::proto::{
-    Health, Hello, LinkMsg, Offered, ResetResult, UsbState, FEATURE_HID_RESET, FEATURE_KEEP_AWAKE,
-    FEATURE_MEDIA,
+    Health, Hello, LinkMsg, Offered, ResetResult, UsbState, FEATURE_DIGITIZER, FEATURE_HID_RESET,
+    FEATURE_KEEP_AWAKE, FEATURE_MEDIA,
 };
 use crate::control::{self, Control, Incoming};
 use crate::remote::dial::Kind;
@@ -144,6 +144,10 @@ pub struct Helper {
     /// Virtual media, served to the primary (docs/virtual-media.md "Over the link"); `None`:
     /// not served (tests: an older helper).
     pub media: Option<crate::media::Media>,
+    /// Answer `digitizer` and `digitizer_save` (and say so in the hello).
+    pub digitizer: bool,
+    /// This helper's config file, where `digitizer_save` writes `[hid.otg] digitizer`.
+    pub config_path: Option<std::path::PathBuf>,
 }
 
 impl Helper {
@@ -193,6 +197,8 @@ impl Helper {
             hid_reset: true,
             keep_awake: true,
             media: Some(media),
+            digitizer: true,
+            config_path: None,
         })
     }
 }
@@ -401,6 +407,7 @@ async fn session(h: &Helper, d: &mut dialer::Dialer) -> String {
                 (h.hid_reset, FEATURE_HID_RESET),
                 (h.keep_awake, FEATURE_KEEP_AWAKE),
                 (h.media.is_some(), FEATURE_MEDIA),
+                (h.digitizer, FEATURE_DIGITIZER),
             ]
             .iter()
             .filter(|(on, _)| *on)
@@ -491,6 +498,14 @@ async fn session(h: &Helper, d: &mut dialer::Dialer) -> String {
                             if let Some(LinkMsg::HidReset { id, level }) = msg {
                                 if h.hid_reset {
                                     tokio::spawn(answer_reset(h.ctrl.hid(), w.clone(), id, level));
+                                }
+                            } else if let Some(LinkMsg::Digitizer { id, mode }) = msg {
+                                if h.digitizer {
+                                    tokio::spawn(answer_digitizer(h.ctrl.hid(), w.clone(), id, mode));
+                                }
+                            } else if let Some(LinkMsg::DigitizerSave { id, mode }) = msg {
+                                if h.digitizer {
+                                    tokio::spawn(save_digitizer(h.ctrl.hid(), h.config_path.clone(), w.clone(), id, mode));
                                 }
                             } else if let Some(LinkMsg::KeepAwake(k)) = msg {
                                 if h.keep_awake {
@@ -583,6 +598,73 @@ async fn answer_reset(
         Err(e) => tracing::warn!("link: HID reset ({}): {e}", level.name()),
     }
     let m = LinkMsg::HidResetResult(ResetResult::new(id, r));
+    w.write(STREAM_LINK, false, m.to_json().into_bytes());
+}
+
+/// Switch the gadget's digitizer as the primary asked and answer `digitizer_result`.
+async fn answer_digitizer(
+    hid: Arc<dyn crate::hid::HidBackend>,
+    w: DialWriter,
+    id: u64,
+    mode: crate::hid::DigitizerMode,
+) {
+    let r = match hid.set_digitizer(mode) {
+        Ok(rx) => match tokio::time::timeout(Duration::from_secs(20), rx).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err(crate::hid::ResetError::Failed(
+                "the HID backend stopped".into(),
+            )),
+            Err(_) => Err(crate::hid::ResetError::Failed(
+                "the pen & touch change did not finish within 20 s".into(),
+            )),
+        },
+        Err(e) => Err(e),
+    };
+    match &r {
+        Ok(m) => tracing::info!("link: pen & touch {}: {m}", mode.name()),
+        Err(e) => tracing::warn!("link: pen & touch {}: {e}", mode.name()),
+    }
+    let m = LinkMsg::DigitizerResult(ResetResult::new(id, r));
+    w.write(STREAM_LINK, false, m.to_json().into_bytes());
+}
+
+/// Write the digitizer mode into this helper's config file (the primary's Save) and answer.
+async fn save_digitizer(
+    hid: Arc<dyn crate::hid::HidBackend>,
+    config_path: Option<std::path::PathBuf>,
+    w: DialWriter,
+    id: u64,
+    mode: crate::hid::DigitizerMode,
+) {
+    let saved = tokio::task::spawn_blocking(move || {
+        crate::state::save_keys(config_path.as_deref(), &crate::state::fs_readonly, |doc| {
+            crate::config::set_sub_key(
+                doc,
+                "hid",
+                "otg",
+                "digitizer",
+                toml_edit::value(mode.name()),
+            )
+        })
+    })
+    .await
+    .unwrap_or_else(|e| crate::state::Saved::Failed(e.to_string()));
+    let r = match saved {
+        crate::state::Saved::Config => {
+            hid.digitizer_saved(mode);
+            Ok(format!(
+                "[hid.otg] digitizer = \"{}\" saved on the helper",
+                mode.name()
+            ))
+        }
+        crate::state::Saved::ReadOnly => Err(crate::hid::ResetError::Refused(
+            "not saved: the helper's config file is on a read-only filesystem".into(),
+        )),
+        crate::state::Saved::Failed(why) => Err(crate::hid::ResetError::Failed(format!(
+            "the helper could not save its config file: {why}"
+        ))),
+    };
+    let m = LinkMsg::DigitizerResult(ResetResult::new(id, r));
     w.write(STREAM_LINK, false, m.to_json().into_bytes());
 }
 

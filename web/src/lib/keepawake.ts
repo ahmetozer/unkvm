@@ -41,6 +41,27 @@ export const MODES: { id: KeepAwakeMode; name: string; sub: string }[] = [
   { id: 'always', name: 'Always', sub: 'also with no browser' },
 ];
 
+/** The toolbar button's cycle: Off, While streaming, Always, Off. */
+export function nextMode(m: KeepAwakeMode): KeepAwakeMode {
+  return m === 'off' ? 'on_stream' : m === 'on_stream' ? 'always' : 'off';
+}
+
+const NAME: Record<KeepAwakeMode, string> = { off: 'Off', on_stream: 'While streaming', always: 'Always' };
+
+/** The toolbar button in words: the mode, what it does now, and what the next press sets. */
+export function buttonText(k: KeepAwakeInfo): string {
+  const st = k.status;
+  const by = st.by === 'helper' ? ' by the USB helper' : '';
+  const what =
+    k.mode === 'off'
+      ? 'Keep awake is off: the target may sleep.'
+      : k.mode === 'on_stream'
+        ? "Keep awake while streaming: the target's pointer moves a little while a page shows the picture."
+        : "Keep awake always: the target's pointer moves a little, also with no page open.";
+  const now = k.mode === 'off' ? '' : !st.supported ? ` ${st.note ?? 'Not available now.'}` : st.active ? ` Moving now${by}; any input stops it.` : '';
+  return `${what}${now} Press for ${NAME[nextMode(k.mode)]}.`;
+}
+
 /** Why settings would be refused, or null. Same rule as the server. */
 export function settingsProblem(s: Partial<KeepAwakeSettings>): string | null {
   const int = (v: number | undefined) => v === undefined || Number.isInteger(v);
@@ -66,6 +87,17 @@ export function statusText(k: KeepAwakeInfo | null | undefined): string {
 }
 
 /**
+ * Whether `statusText` says more than the controls do: not "Off." under the Off button and not
+ * the idle time that its own field shows, unless the USB helper does the moving.
+ */
+export function statusNews(k: KeepAwakeInfo | null | undefined): boolean {
+  if (!k) return true;
+  if (k.mode === 'off') return false;
+  const st = k.status;
+  return !st.supported || st.active || st.by === 'helper' || (k.mode === 'on_stream' && !st.streaming);
+}
+
+/**
  * What the section shows: the device's answer to this page's last change until a newer
  * `keep_awake` message arrives. So a change shows at once even when the control socket's message
  * is late or lost (the answer is the device's own state after the change, not a guess).
@@ -82,7 +114,7 @@ export function indicatorShown(k: KeepAwakeInfo | null | undefined): boolean {
   return !!k && k.mode !== 'off' && k.status.active;
 }
 
-export interface PutResult { ok: boolean; info?: KeepAwakeInfo; saved?: boolean; error?: string }
+export interface PutResult { ok: boolean; info?: KeepAwakeInfo; error?: string }
 
 export async function putKeepAwake(
   patch: Partial<KeepAwakeSettings>,
@@ -95,9 +127,9 @@ export async function putKeepAwake(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     });
-    const v = (await r.json().catch(() => ({}))) as KeepAwakeInfo & { saved?: boolean; error?: string };
+    const v = (await r.json().catch(() => ({}))) as KeepAwakeInfo & { error?: string };
     if (!r.ok) return { ok: false, error: v.error ?? `HTTP ${r.status}` };
-    return { ok: true, info: v, saved: v.saved };
+    return { ok: true, info: v };
   } catch {
     return { ok: false, error: 'The device did not answer.' };
   }

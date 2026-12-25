@@ -37,7 +37,7 @@
   .wake { display: grid; gap: 6px; pointer-events: auto; }
   .wake.compact { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: 8px; }
   button.text {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 0 12px;
     background: var(--panel-2, #1c2027);
     border: 1px solid var(--line, #3a414b);

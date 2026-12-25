@@ -1072,6 +1072,10 @@ fn state_from(online: bool, busy: bool, status: Option<McuStatus>) -> HidState {
         mouse_output: dynamic.then_some(mouse),
         connected: (st.outputs2 & 0x80 != 0).then_some(st.outputs2 & 0x40 != 0),
         mouse_switchable: false,
+        digitizer: None,
+        digitizer_mode: None,
+        digitizer_saved: None,
+        digitizer_note: None,
     }
 }
 

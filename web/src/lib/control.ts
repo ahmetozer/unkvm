@@ -15,6 +15,7 @@ import type { PointerInfo } from './pointer';
 import type { KeepAwakeInfo } from './keepawake';
 import { openControl } from './link';
 import type { SocketLike } from './remote/controlchannel';
+import type { DigitizerCaps } from './input/digitizer';
 
 export type Signal = 'idle' | 'ok' | 'lost' | 'unstable' | 'no_cable' | 'no_device';
 
@@ -30,6 +31,12 @@ export interface HidInfo {
   leds: { caps: boolean; num: boolean; scroll: boolean }; mouse_absolute: boolean;
   /** Active outputs and host-connected flag; null when the firmware does not report them. */
   keyboard_output?: string | null; mouse_output?: string | null; connected?: boolean | null;
+  /** The pen and touch digitizer (docs/digitizer.md); null or absent without one. */
+  digitizer?: DigitizerCaps | null;
+  /** The digitizer mode in force when it can be changed here (`PUT /api/hid/digitizer`); null or absent: it cannot. */
+  digitizer_mode?: string | null;
+  /** Why the mode cannot be changed now; null when it can. */
+  digitizer_note?: string | null;
 }
 
 /** `input_stats` message: what the server received from this browser's control socket. */
@@ -175,6 +182,11 @@ export class ControlClient {
     if (this.ws?.readyState !== 1) return false; // WebSocket.OPEN
     this.ws.send(data);
     return true;
+  }
+
+  /** Bytes sent but not yet on the network (0 when closed or unknown). */
+  buffered(): number {
+    return this.ws?.readyState === 1 ? (this.ws.bufferedAmount ?? 0) : 0;
   }
 
   /** Raw JSON messages as they arrive, for consumers that want more than `state`. */

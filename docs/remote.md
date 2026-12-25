@@ -89,16 +89,15 @@ route; direct HTTPS or through the tunnel). Code: `src/remote/settings.rs`,
 ```json
 {
   "enabled": true,              // in force now
-  "source": "runtime",          // "config": as the config file says; "runtime": switched this run, not saved
-  "config_enabled": false,      // what the config file says (updated when a save succeeds)
+  "source": "runtime",          // "config": as the config file says; "runtime": switched this run, not in the file
+  "config_enabled": false,      // what the config file says (read again by `GET /api/settings` and on save)
   "available": true,            // whether turning it on can work
   "unavailable_reason": null,   // else why: no persistent TLS key, no WebRTC engine
   "resume_days": 30,
   "port_mapping": "auto",       // [nat] port_mapping, in force now
   "stun": "auto",               // [nat] stun, in force now
   "nat_always_on": false,       // [nat] enabled = true: NAT runs whatever this switch says
-  "persisted": false,           // the last change reached the config file
-  "persist_reason": "read_only",// null, "read_only" or a short write error
+  "persisted": false,           // the config file has the values in force
   "via_tunnel": false,
   "tunnels": 0                  // live tunnels
 }
@@ -127,19 +126,14 @@ released). Requests are handled one at a time.
   and the tunnel it came through is closed about 1 s later (at the latest after 10 s); the page
   asks for confirmation first, since it can only be turned on again from the home network or
   VPN. On is a no-op there (remote access is on by definition): 200.
-- **Saved** like the video settings (`src/state/`): applied in memory at once, then the changed
-  keys (`[remote] enabled`, `resume_days`, `[nat] port_mapping`, `stun`) are written into the
-  config file with `toml_edit` (the rest of the file, the password hash and the comments are
-  kept; atomic replace, mode 0600) unless the config file's filesystem is read-only (checked
-  with `statvfs` on every save). Then `persisted: false, persist_reason: "read_only"`: it lasts
-  until the device restarts, and the page says so ("To keep it on after a restart, set
-  [remote] enabled = true in the config file"). The server never remounts anything.
+- **In memory** until Save in the web page (`POST /api/settings/save`, `src/web/save.rs`), which
+  writes the changed keys (`[remote] enabled`, `resume_days`, `[nat] port_mapping`, `stun`) into
+  the config file with the other unsaved settings. Until then a restart brings the file's back.
 - Each change logs one INFO line: `remote: remote access turned on directly from 192.0.2.9` /
   `... turned off through tunnel 3 from 198.51.100.4` (no secrets).
 
 Tested in `src/remote/tests.rs` (`off_on_off_at_run_time`, `rapid_switching_ends_in_the_last_state`,
 `off_through_the_tunnel_answers_first_then_closes_it`, `settings_route_login_and_validation`,
-`the_switch_is_saved_in_the_config_file_unless_it_is_read_only`,
 `nat_follows_the_switch_and_is_silent_when_off` against the fake router and STUN server, and the
 refusals without a key or an engine). **Tried in a real browser** (headless Chromium, the real
 server on this host with `[remote] enabled = false`, `[nat] port_mapping` and `stun` off,

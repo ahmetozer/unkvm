@@ -6,6 +6,8 @@ Source in `web/` (TypeScript, Svelte 5, Vite). The built files in `web/dist` are
 npm 11 are what CI uses) and the `make` build, test and lint targets do it when `web/dist`
 is missing; after changing anything in `web/src`, run `make web` again. `make web-check`
 runs the type check and unit tests.
+`npm run dev` in `web/` proxies `/api` to a running unkvm (`UNKVM_URL`, default `https://localhost:8443`);
+`UNKVM_MOCK=1 npm run dev` serves a fake device from memory instead (`web/build/devmock.ts`, dev server only, never in `vite build`) to look at the UI without one.
 `node_modules` is git-ignored. The page makes no external request: system fonts only,
 no CDN, no STUN; the server sends a CSP of `default-src 'self'` with the HTML.
 
@@ -44,11 +46,12 @@ in that answer (`keepLoginFresh` in `lib/api.ts`); the answer is not acted on.
 | `lib/mjpeg.ts` | "Lowest latency": `/api/video/mjpeg` frames (WebSocket) or the tunnel's `mjpeg` channel behind the same shape, `createImageBitmap` (one at a time, newest waits), ack, stats, fallback, the remote throughput guard (pure parts and the player against fakes unit-tested) |
 | `lib/remote/mjpegchannel.ts`, `mjpegchunk.ts` | the tunnel's `mjpeg` channel as a socket for the player: start/stop, chunk reassembly, acks for pictures that will not complete (unit-tested; chunks pinned to `src/remote/vectors.json`) |
 | `lib/videomode.ts` | which mode runs, remembered per device (`localStorage` `unkvm.videoMode`), switching and fallback to H.264 (pure, unit-tested) |
-| `lib/input/` | keyboard, mouse, pen and touch input (see Input below); `index.ts` is the DOM glue, the rest is pure and unit-tested |
+| `lib/input/` | keyboard, mouse, pen and touch input (see Input below); `index.ts` is the DOM glue, the rest is pure and unit-tested (`digitizer.ts`: pen and touchscreen messages, contact slots, backlog merging, palm rejection) |
+| `lib/digitizermode.ts` | Settings > Input "Pen & touch": `PUT /api/hid/digitizer` and the row's confirm / progress / result flow (pure, unit-tested) |
 | `lib/signalling.ts` | per-page `client_id` and offer error handling (HTTP 429 stops the retries) |
 | `lib/link.ts` | how the device is reached: direct (own origin) or remote (dial-in tunnel); `request()` for every HTTP call, `openControl()` for the control socket, `openMjpeg()` for the MJPEG pictures (see Remote access below) |
 | `lib/remote/` | dial-in client: `wire.ts` (ufrag, tag, answer SDP), `frame.ts` + `http.ts` (HTTP over the `api` channel), `controlchannel.ts` (`control` channel as a socket), `record.ts` (endpoint record in IndexedDB), `keeper.ts` (refresh, Settings info), `resume.ts` (remembered login), `settings.ts` (the Remote access switch), `dial.ts` |
-| `views/` | `Main` (remote screen), `Screen`, `Toolbar`, `SettingsPanel` (+ `VideoSection`, `ProcessingSection`, `InputSection`, `AboutSection`), `HidLights`, `StatsOverlay`, `AuthForm`, `Latency` |
+| `views/` | `Main` (remote screen), `Screen`, `Toolbar`, `SettingsPanel` (+ `VideoSection`, `ProcessingSection`, `InputSection`, `AboutSection`, `Fold`), `HidLights`, `StatsOverlay`, `AuthForm`, `Latency` |
 
 ## No picture although connected, still picture
 
@@ -109,7 +112,7 @@ first:
 
 | Input | Absolute backend | Relative backend |
 |---|---|---|
-| Desktop mouse, pen | position over the picture, letterbox and zoom accounted for (mapped on the server into the captured display's area of the target's range, `[hid] pointer_area`) | the pointer's own travel 1:1 as remote pixels; with "Lock the pointer on click" (this browser, off by default) pointer lock on click and `movementX/Y` |
+| Desktop mouse, pen | position over the picture, letterbox and zoom accounted for (mapped on the server through the picture inside black bars when there are any, then into the captured display's area of the target's range, `[hid] pointer_area`) | the pointer's own travel 1:1 as remote pixels; with "Lock the pointer on click" (this browser, off by default) pointer lock on click and `movementX/Y` |
 | Touchpad drag | a virtual cursor (0..1 over the picture) moves by finger travel / picture size, its absolute position is sent | finger travel in css px times (remote width / drawn width) as relative moves |
 | Direct tap / drag | position under the finger | not possible (the target's cursor position is unknown): touch acts as Touchpad and the toolbar says so |
 
@@ -153,10 +156,63 @@ keys. Paste reads the clipboard (or asks for text in a box) and posts it to `/ap
 `key ControlLeft down`, `mouse button Left up`, `mouse abs x=0 y=0`, `mouse rel dx=5 dy=-3`,
 `wheel dy=-2`, `clear (release all)`.
 
+### Pen and touchscreen (digitizer)
+
+With a USB digitizer on the device (`hid.digitizer` in the `hid` message, [digitizer.md](digitizer.md))
+the page can send the pen and fingers themselves instead of emulating the mouse. Without it
+(`digitizer` null or absent) everything above applies unchanged.
+
+| Capability | Setting (per browser) | Behaviour |
+|---|---|---|
+| `pen` | Pen: **As pen** (default) / As mouse, `localStorage` `unkvm.pen` | As pen: every sample (coalesced moves included) as a type 8 message: position, pressure, tilt (from `tiltX/Y`, else altitude and azimuth), barrel button, eraser, hover. Off the picture a hovering pen is out of range; a stroke dragged off it is pinned to the edge. |
+| `touch` | Touch: Touchpad / Direct / **Touchscreen**, `unkvm.touchMode` | Touchscreen: each finger is a contact (type 9), up to `contacts`; further fingers are ignored. Taps, scrolling and pinching are the target's gestures, so two fingers do not zoom the view (zoom first in Touchpad or Direct; "Fit the screen" undoes it). Works with a relative pointer too. |
+| `pen` and `touch` | Ignore touch while the pen is near: **on** (default) / off, `unkvm.palmReject` | Palm rejection, Touchscreen only (below). |
+
+**Palm rejection** (`PalmRejection` in `lib/input/digitizer.ts`). The pen counts as near from any
+pen `pointerdown`, `pointermove` or `pointerup` on the picture (as pen or as mouse alike) until its
+`pointerleave` or `pointercancel` (a pen without hover gets its `pointerleave` right after
+`pointerup`); a pen that sends nothing for 5 s counts as gone, so a lost leave cannot block touch
+for good. While it is near and for 300 ms after it leaves (`Tuning.PALM_GRACE_MS`):
+
+- a finger that comes down is not sent, and stays ignored until it lifts, even when the grace
+  period ends first: a palm resting on the screen never starts a touch in the middle of the next
+  stroke (lift it and touch again);
+- when the pen comes near, the fingers already down are lifted on the target (one type 9 frame
+  listing each once with tip 0) and are then ignored the same way until they lift.
+
+Turning it off forgets the ignored fingers (they stay off the target until they lift, as they are
+not in the contact list). In Touchpad and Direct it does nothing.
+
+**Pen & touch** (Settings > Input, `lib/digitizermode.ts`): Off / Pen / Touch / Pen + touch, the
+device's digitizer mode (`[hid.otg] digitizer`), shown only while the `hid` message has a
+`digitizer_mode` (the mode in force) and disabled with `digitizer_note` as the reason when that is
+set. Picking another mode asks first ("The target will see the USB device re-plug; keyboard and
+mouse drop for a few seconds."), then sends `PUT /api/hid/digitizer` `{"mode": ...}` through
+`request()` (so over the tunnel too), shows "Switching…" until the answer (up to ~20 s), then its
+`message` or `error` for 8 s. The `hid` message brings the new `digitizer` and `digitizer_mode`
+by itself; the unsaved-changes line is refreshed at once (`hid.otg.digitizer`, "pen & touch"), and
+only Save keeps it after a restart.
+
+A chosen Touchscreen on a device without touch acts as the default mode for the screen size, and
+comes back with the capability. Pen and contacts are lifted before every release-all (window
+blur, page hidden, Settings opened) and on `pointercancel`. Positions are over the picture as
+shown; black bars and the captured display's area are mapped by the device, as for the mouse.
+
+Messages go out at once, not per frame. Only while the control socket has more than 2 KiB waiting
+do moves merge (the newest wins); tip, barrel, eraser and range changes and fingers going down or
+up are always sent, in order.
+
 ## Keyboard and mouse lights, Wake target, Reset HID
 
-While keep-awake moves the target's pointer, a small orbiting-dot button
-(`views/KeepAwakeBadge.svelte`) sits before the K and M lights; a tap opens Settings › Input.
+The toolbar has a keep-awake button (`views/KeepAwakeButton.svelte`, a cup) before the K and M
+lights. One press sets the next mode of Settings › Input › Keep awake, with the same `PUT
+/api/hid/keep_awake`: Off (gray, struck through), While streaming (blue), Always (orange: it also
+runs with no page open), then Off again (`nextMode`). The `keep_awake` control message keeps the
+button and the section in step in every open page, and like every run-time setting the mode stays
+in memory until Save. The label and tooltip say the mode, what it does now and what the next press
+sets (`buttonText`); the steam moves while the device circles the target's pointer. It is not
+shown until the device has said its keep-awake state. Below 480 px the toolbar's buttons are
+36 px wide (44 px high) so that all of them fit.
 
 `views/HidLights.svelte`, the first toolbar button (a tap opens the Settings panel at its Input section; the text below is `views/InputSection.svelte`): a "K" and an "M" each with a light, with
 PiKVM's (kvmd's) meanings (`lib/hidstatus.ts`): **red** (square) the HID microcontroller does
@@ -172,10 +228,11 @@ reading the keyboard/mouse (asleep or powered off?)". The tooltip and the Input 
 this in words (`lib/hidstatus.ts`), not only by colour. The firmware itself sends a USB remote
 wakeup when a key or mouse report arrives while the bus is suspended.
 
-The Input section shows both states as text, the outputs, the lock keys, the last valid reply,
-events sent, error counts by kind and the last error (`hid_stats`), and:
+The Input section shows both lights in one line (and a state in words while its light is not
+green); behind its Details line the outputs, the lock keys, the last valid reply, events sent,
+error counts by kind and the last error (`hid_stats`). And:
 
-- **Received from this browser** (`input_stats`): key presses and key events, pointer moves,
+- **Received from this browser** (`input_stats`, under Details; the touch hint is in the open): key presses and key events, pointer moves,
   button events, wheel steps, "last key received N s ago" (or "no key received yet"), and the
   HID's ok/error replies. It answers "did my key press arrive?". On a touch device, when pointer
   events arrived but no key event did in this session, a hint says that keys are sent with the
@@ -197,7 +254,7 @@ helper in 1.2 s: released every key and button; the target read the release.") o
 ("The USB helper is not connected: nothing was reset."), cleared after 8 s
 (`lib/hidreset.ts`). When nothing can be reset now (`reset_levels` empty) the button shows
 `reset_note` at once instead of asking. `reset_note` (for example the missing `hid.reset_pin`
-of an MCU, the camera that blocks a re-plug) is also in the help text, and only there.
+of an MCU) is also in the help text, and only there.
 While the toolbar is hidden, a red chip at the bottom says the HID does
 not answer and a smaller chip names a yellow device, so the state stays visible without
 covering the picture's centre.
@@ -213,23 +270,33 @@ changes only how this page lays out the picture (non-square pixels), in both vid
 
 - **Off**: as captured (square pixels).
 - **Manual**: 16:9, 16:10, 4:3 or 5:4.
-- **Auto**: measures where it can. About once a second (while the page is visible and the picture
-  plays) `lib/barsample.ts` copies the shown frame to a 160 px wide canvas and `lib/bars.ts` looks for
-  uniform black bars: left and right (pillarbox) or top and bottom (letterbox). It concludes only if
-  the bars are near-black along their whole length (lit pixels at most 1 % of a line), at least two
-  samples wide, symmetric within about 12 %, leave at least a quarter of the frame, the same in five
-  consecutive samples **while the picture inside changes**, and the picture is not all black (a
-  sleeping target changes nothing). An unsure sample restarts the count; the conclusion is dropped only
-  after ten samples without bars. A still picture therefore never concludes; a dark desktop with icons
-  or a taskbar at an edge is asymmetric and gives no conclusion. The picture inside the bars has the
-  source's aspect with square pixels; it is snapped to 16:9, 16:10, 4:3, 5:4, 3:2 or 21:9 when within
-  4 % and remembered (`unkvm.measuredAspect`, a plain number). A new capture size restarts the
-  detection. In a mode that shows bars the frame is displayed as captured (bars included, never
-  cropped); in a mode without bars the remembered source shape is applied. Until something has been
+- **Auto**: uses the black bars the device finds around the picture (`src/video/bars.rs`, the
+  `content` of the `pointer` message, the same detection the pointer is mapped through; see "Black
+  bars" below): the picture inside the bars has the source's aspect with square pixels; it is snapped
+  to 16:9, 16:10, 4:3, 5:4, 3:2 or 21:9 when within 4 % and remembered (`unkvm.measuredAspect`, a
+  plain number). Bars found on another capture size do not count. In a mode that shows bars the frame
+  is displayed as captured (bars included, never cropped); in a mode without bars the remembered
+  source shape is applied. Until something has been
   measured Auto assumes: when the device offers 16:9 modes and others and the mode in use is not 16:9
   (1360x768 counts as 16:9), the picture is shown 16:9, because such a dongle most likely stretches a
   16:9 source. The panel says which it is: "16:9 (assumed)", "16:10 (measured)", "as captured
   (source 16:10, measured)" or "as captured (nothing measured yet)".
+
+**Black bars** (Settings › Input, shown with the absolute pointer; `[hid] pointer_bars`, `PUT
+/api/hid/pointer` `{"bars": "auto" | "off"}`, for every viewer). A tablet or phone mirrored over HDMI
+fills only part of the capture frame (an iPad: x 175..1744 of 1920, bars left and right) and maps the
+absolute pointer onto its own screen, so a position over the whole frame is right only at the centre
+line and drifts toward the edges. With Auto the server maps every absolute position from the page
+(mouse, pen, touch Direct and Touchpad's cursor) through the picture inside the bars; a position on a
+bar goes to the nearest edge. Off: the whole frame is the target's screen. The line under the choice
+says what is found now ("Now: 1570×1080 inside black bars", "no black bars found"); it is runtime
+state, never saved. How the server finds them (`src/video/bars.rs`): while anyone streams, one frame
+every 2 s is decoded and its bars measured (the same detector as the MCP screenshot's, see
+[mcp.md](mcp.md#the-mouse)); new bars count after three agreeing samples during which the picture
+changed (a still dark terminal with black margins never counts), narrower ones at once, ones at most
+4 % of the frame wider are dark content next to a bar and keep the bars in force; black or unclear
+pictures change nothing, two samples without bars drop them, and a new frame size forgets them at once.
+An MCP screenshot is one more sample.
 
 **Not observed:** whether this dongle letterboxes or stretches a source whose shape differs from the
 capture mode in its 16:9 modes. If it always stretches, bars never appear, nothing is measured and
@@ -257,7 +324,33 @@ one vertically scrolling body (`overflow-y: auto`, momentum scrolling, `overscro
 contain`, no horizontal scroll, safe-area insets on all sides; the page behind does not scroll).
 On a tablet or desktop it is a 420 px drawer on the right and the video stays visible beside it.
 It closes with the close button, Escape or a tap on the dim backdrop. Everything in it is a plain
-button, select, slider or switch of at least 44 px; nothing depends on hover.
+button, select, slider or switch; nothing depends on hover. A control is 44 px high wherever there
+is a touch screen (`any-pointer: coarse`) and 36 px with a mouse only (`--ctl` on the sheet).
+
+What is in the open and what is not (the rule for new settings too):
+
+- A control someone changes stays in the open, on one line where it fits: label, "?", control
+  (capture resolution and rate, picture shape, pointer, touch mode, keep awake, the decoder and
+  encoder choices, Insert as). Explanations are behind the "?" (`views/HelpTip.svelte`), not in
+  sub-labels or sentences.
+- Live figures, device details and set-once numbers are behind one closed line per section
+  (`views/Fold.svelte`: a button with `aria-expanded`, the content stays in the page, hidden). The
+  line shows the one figure worth a glance ("sending 2.8 Mbit/s", "decode hardware · H.264
+  hardware", the helper's version). Folds: Video "Live figures"; Sound "Details"; microphone "Voice
+  processing" (the three switches and the device's figures); Camera "Details"; Input "Details"
+  (received counters, HID link, outputs, lock keys) and keep awake "Advanced"; Remote access
+  "Network and details" (port mapping and STUN with their status, what this browser keeps);
+  Video processing "Details"; USB helper "Details"; AI access "Connect Claude Code" and "Recent
+  tool calls".
+- A sentence that only repeats a control is not shown: no "Capturing 1920×1080 · 50 fps" beside
+  the capture selects (a line appears only when nothing is captured yet), no "Sound is on." under
+  a switch that is on (`plain` in `soundView`, `micView`, `cameraView`), no "Off." or "Starts
+  after N s" under keep awake (`statusNews`), no "At your cap", no "Goes to" for the microphone
+  and camera, no "remote access is on" beside the switch.
+- A problem is always in the open: a light that is not green in words, a decoder that fell back,
+  an encoder error, the helper's warning rows (not connected, slow round trip, hot, weak Wi-Fi),
+  the network limiting the bitrate, a blocked microphone or camera.
+- Sections are in the order of use; diagnostics (Video processing, USB helper, About) are last.
 
 While it is open **no input reaches the remote machine**: `Main` calls `InputController.setPaused(true)`,
 which first sends "release all" and then makes keyboard, mouse, wheel, touch, on-screen keys and
@@ -268,10 +361,11 @@ Sections (`SECTIONS` in `lib/settingspanel.ts`), stacked:
 
 | Section | Contents | Source |
 |---|---|---|
-| Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits with received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate (`CaptureSection`) | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
-| Video processing | capture size and rate; active JPEG decoder, decode ms, why not hardware / why it fell back; video encoder, titled after the codec of the latest keyframe ("H.264 encoder", "VP8 encoder", else "Video encoder"; hardware device or software), H.264 level (H.264 only), encode ms (mean of the last 10 s), error and retry, failure count, note; JPEG decoder selector Auto / Software / Hardware; video encoder selector Auto / Hardware (H.264) / Software (VP8), a choice the device cannot make disabled with the reason below. When the encoder or decoder is not active the lines say why and the last figures are shown as old (below) | stats `capture.current`, `video.encoder_active`, `decoder_active`, `last_encode_age_ms`, `last_decode_age_ms`, `h264_viewers`, `mjpeg_viewers`, `video.jpeg_decoder`, `jpeg_decoder_note`, `jpeg_decoder_failed`, `jpeg_decode_ms`, `jpeg_decoder_choice`, `encoder`, `level_idc`, `encode_ms_avg`, `encoder_error`, `encoder_retry_in_ms`, `encoder_failures`, `encoder_note`, `codec`, `encoder_choice`; settings `jpeg_decoder`, `encoder`, `encoder_unavailable` |
-| Input | keyboard and mouse state (the K and M lights in words, and what they mean), what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys, Wake target, Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct), Reset HID with its confirmation | control channel `hid`, `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake` |
+| Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, and under Live figures the cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits, and under Live figures the received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate (`CaptureSection`); picture shape | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
+| Input | keyboard and mouse state (the K and M lights, in words when one is not green), Wake target, Reset HID with its confirmation, Pointer, Pen & touch (the digitizer mode, where the device can switch it), touch mode, Pen and "Ignore touch while the pen is near" (with a pen digitizer; the latter with touch too), Keep awake; under Details what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys. Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, Black bars Auto / Off with what is found now, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct, Touchscreen with a touch digitizer), Pen (As pen / As mouse), palm rejection (per browser), Pen & touch (Off / Pen / Touch / Pen + touch with its confirmation; `lib/digitizermode.ts`), Reset HID with its confirmation | control channel `hid` (with `digitizer`, `digitizer_mode`, `digitizer_note`), `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake`, `PUT /api/hid/digitizer` |
 | Virtual media | what is in the drive and how (CD / Flash), the mode choice for Insert, Eject, the images with size and date, Insert, Delete with a confirmation, unfinished uploads, free space, Upload with a progress bar that resumes after a dropped connection (direct connections only). Hidden without `[media] isodir`; only the reason when unavailable (`views/MediaSection.svelte`, `lib/media.ts`, [virtual-media.md](virtual-media.md)) | `GET /api/media`, `POST /api/media/insert`, `POST /api/media/eject`, `HEAD`/`PUT`/`DELETE /api/media/images/{name}` |
+| AI access | MCP pairing requests (client, address, code; what to allow, for how long; Approve, Deny), the AI clients connected with what they may do and a Disconnect each, tokens held off (Allow again), the `claude mcp add` command, the recent tool calls. Only the "off" hint without `[mcp] enabled`. A request also shows on the main screen, and "AI connected (name)" while a client has access (`views/McpSection.svelte`, `views/McpNotice.svelte`, `lib/mcp.ts`, [mcp.md](mcp.md)) | `GET /api/mcp` (every 3 s while on), `POST /api/mcp/pairing/approve`, `POST /api/mcp/pairing/deny`, `POST /api/mcp/sessions/{id}/disconnect`, `POST /api/mcp/tokens/{name}/resume` |
+| Video processing | capture size and rate; active JPEG decoder, decode ms, why not hardware / why it fell back; video encoder, titled after the codec of the latest keyframe ("H.264 encoder", "VP8 encoder", else "Video encoder"; hardware device or software), H.264 level (H.264 only), encode ms (mean of the last 10 s), error and retry, failure count, note; JPEG decoder selector Auto / Software / Hardware; video encoder selector Auto / Hardware (H.264) / Software (VP8), a choice the device cannot make disabled with the reason below. When the encoder or decoder is not active the lines say why and the last figures are shown as old (below) | stats `capture.current`, `video.encoder_active`, `decoder_active`, `last_encode_age_ms`, `last_decode_age_ms`, `h264_viewers`, `mjpeg_viewers`, `video.jpeg_decoder`, `jpeg_decoder_note`, `jpeg_decoder_failed`, `jpeg_decode_ms`, `jpeg_decoder_choice`, `encoder`, `level_idc`, `encode_ms_avg`, `encoder_error`, `encoder_retry_in_ms`, `encoder_failures`, `encoder_note`, `codec`, `encoder_choice`; settings `jpeg_decoder`, `encoder`, `encoder_unavailable` |
 | About and status | version and commit, config storage (read-only or writable), control link, video link (UDP/TCP, local/external, round trip), connected pages, the statistics overlay switch, Log out | stats `server`, `webrtc.sessions[]` (this page's by `client_id`), browser stats, control state |
 
 **Active now or last used.** The decoder and encoder lines show live figures only while they are
@@ -287,8 +381,10 @@ not MJPEG-only".
 `lib/processing.ts` turns the stats document into these figures; a figure the server does not give is
 left out (for example the decoder lines when the source never decodes JPEG, or the level before the
 first keyframe). The panel polls `GET /api/video/stats` once a second while it is open (the old
-bandwidth panel did the same; the statistics overlay has its own poll). The "Not saved: read-only
-system." note is shown once, under the header, for every control of the panel.
+bandwidth panel did the same; the statistics overlay has its own poll). Changes apply at once and stay in
+memory: a footer below the sections lists what differs from the config file (`GET /api/settings`,
+every 2 s) and its Save button writes it there (`POST /api/settings/save`; login and the same
+Origin check as the other settings routes). Save is off with nothing to save or a read-only disk.
 
 Where the old controls went: bandwidth button and panel -> Settings > Video; K/M lights button ->
 stays on the toolbar and opens Settings > Input (its panel is the Input section); lock-key lights,
@@ -389,7 +485,9 @@ fetched and stored (not only at the next login). A refusal (409) shows the devic
 it cannot work at all the switch is greyed with the reason. Turning it off directly needs no
 confirmation; through the tunnel it asks first ("You are connected from outside. Turning remote
 access off disconnects you, and it can only be turned on again from the home network or VPN."),
-then stores "off" (status, the record is kept) and the device closes the tunnel. Under the switch:
+then stores "off" (status, the record is kept) and the device closes the tunnel. The selects for
+port mapping and STUN, the status block and the rows about this browser are behind "Network and
+details"; the resume days select, the two buttons and the certificate row are in the open. Under the switch:
 the persistence note when the change is not in the config file ("On until the device restarts.
 To keep it on after a restart, set [remote] enabled = true in the config file."), and while on a
 compact status block from `GET /api/nat/status` and the settings: port mapping method and external

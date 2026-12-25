@@ -11,6 +11,7 @@
 //! (`kvmd/plugins/hid/otg/`, GPL-3.0); see docs/gadget.md.
 
 pub mod descriptors;
+mod digitizer;
 pub mod gadget;
 pub mod queue;
 #[cfg(test)]
@@ -21,7 +22,9 @@ use super::{
     MouseOutput, ResetDone, ResetError, ResetLevel,
 };
 use gadget::Gadget;
-use queue::{KeyboardReport, PointerReport, Report, ReportQueue, PTR_ABS, PTR_REL};
+use queue::{
+    DigitizerReport, KeyboardReport, PointerReport, Report, ReportQueue, PTR_ABS, PTR_REL,
+};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -67,6 +70,11 @@ pub struct OtgConfig {
     /// absolute and a relative pointer (two HID functions) either way; this is only the
     /// default mode.
     pub relative_mouse: bool,
+    /// With the absolute pointer, send the buttons and the wheel on the relative pointer (with
+    /// no motion) and only the position on the absolute one. For iPadOS: it moves its pointer
+    /// from the absolute pointer but ignores that pointer's buttons (docs/gadget.md). Off by
+    /// default: every other host takes the absolute pointer's own buttons.
+    pub relative_buttons: bool,
     /// Override the keyboard device node (default: found from the gadget).
     pub keyboard_device: PathBuf,
     /// Override the absolute pointer device node (default: found from the gadget).
@@ -93,6 +101,10 @@ pub struct OtgConfig {
     /// own: set at start when `[media] isodir` is set and usable (docs/virtual-media.md).
     #[serde(skip)]
     pub mass_storage: bool,
+    /// Give the gadget a pen and/or touch digitizer function (docs/digitizer.md): `"off"`
+    /// (default), `"pen"`, `"touch"` or `"pen+touch"`. Changing it changes the USB device the
+    /// target sees, so it is read at start only.
+    pub digitizer: crate::hid::DigitizerMode,
 }
 
 impl Default for OtgConfig {
@@ -114,6 +126,7 @@ impl Default for OtgConfig {
             self_powered: true,
             remote_wakeup: true,
             relative_mouse: false,
+            relative_buttons: false,
             keyboard_device: PathBuf::new(),
             mouse_device: PathBuf::new(),
             mouse_rel_device: PathBuf::new(),
@@ -122,6 +135,7 @@ impl Default for OtgConfig {
             camera: false,
             camera_frames: Vec::new(),
             mass_storage: false,
+            digitizer: crate::hid::DigitizerMode::Off,
         }
     }
 }
@@ -167,21 +181,25 @@ const RESET_FLUSH: Duration = Duration::from_secs(2);
 const REPLUG_GAP: Duration = Duration::from_millis(500);
 /// "Re-plug USB": the host has this long to configure the gadget again.
 const REPLUG_WAIT: Duration = Duration::from_secs(8);
-/// Why "Re-plug USB" is not offered on a gadget that serves the camera.
-pub const REPLUG_CAMERA: &str = "Re-plug USB is off: this USB gadget also serves the camera, \
-     whose video node a re-plug would remove under the running camera (a closing UVC node \
-     while the host streams has crashed the dwc2 driver); restart unkvm on the device instead";
-
 /// Device indexes in [`Shared::counters`].
 const DEV_KBD: usize = 0;
 const DEV_ABS: usize = 1 + PTR_ABS;
 const DEV_REL: usize = 1 + PTR_REL;
-const DEVICES: usize = 3;
-const DEV_WHAT: [&str; DEVICES] = ["keyboard", "absolute pointer", "relative pointer"];
+/// The pen and touch digitizer (only with `[hid.otg] digitizer`).
+const DEV_DIGI: usize = 3;
+const DEVICES: usize = 4;
+const DEV_WHAT: [&str; DEVICES] = [
+    "keyboard",
+    "absolute pointer",
+    "relative pointer",
+    "digitizer",
+];
 
 /// A queue plus the writer's in-flight flag, shared by the input side and one writer thread.
 struct Lane<T: Report> {
     q: Mutex<LaneState<T>>,
+    /// The lane's device goes away (the digitizer switched at run time): its writer stops.
+    closed: AtomicBool,
     cv: Condvar,
     what: &'static str,
     /// Index in [`Shared::counters`] of the lane's device 0 ([`Report::device`] adds to it).
@@ -196,11 +214,13 @@ struct LaneState<T: Report> {
 
 impl<T: Report> Lane<T> {
     fn new(what: &'static str, base: usize) -> Self {
+        Self::with_queue(what, base, ReportQueue::default())
+    }
+
+    fn with_queue(what: &'static str, base: usize, q: ReportQueue<T>) -> Self {
         Self {
-            q: Mutex::new(LaneState {
-                q: ReportQueue::default(),
-                busy: false,
-            }),
+            q: Mutex::new(LaneState { q, busy: false }),
+            closed: AtomicBool::new(false),
             cv: Condvar::new(),
             what,
             base,
@@ -364,7 +384,7 @@ fn button_bit(b: MouseButton) -> u8 {
     }
 }
 
-/// kvmd `MouseRange.remap(v, 0, 32767)`: -32768..=32767 onto 0..=32767.
+/// kvmd `MouseRange.remap(v, 0, 32767)`: -32768..=32767 onto 0..=32767 (also the digitizer's).
 fn remap_abs(v: i16) -> u16 {
     ((v as i32 + 32768) * 32767 / 65535) as u16
 }
@@ -383,6 +403,8 @@ struct Inner {
     y: u16,
     /// The pointer last used, absolute or relative (buttons and wheel go out on it).
     absolute: bool,
+    /// `relative_buttons`: buttons and wheel always go out on the relative pointer.
+    relative_buttons: bool,
     /// The last keyboard report queued is not all zeros (a release-all has work to do).
     kbd_dirty: bool,
 }
@@ -393,14 +415,40 @@ impl Inner {
         [self.mods, 0, k[0], k[1], k[2], k[3], k[4], k[5]]
     }
 
+    /// The buttons go out on the relative pointer only (`relative_buttons`).
+    fn split(&self) -> bool {
+        self.absolute && self.relative_buttons
+    }
+
     fn pointer_report(&self, dx: i8, dy: i8, wheel: i8) -> PointerReport {
+        if self.split() && wheel != 0 {
+            return self.button_report(wheel);
+        }
         PointerReport {
             absolute: self.absolute,
-            buttons: self.buttons,
+            buttons: if self.split() { 0 } else { self.buttons },
             x: self.x,
             y: self.y,
             dx: if self.absolute { 0 } else { dx },
             dy: if self.absolute { 0 } else { dy },
+            wheel,
+            keep: false,
+        }
+    }
+
+    /// A report that carries the buttons (a press, a release, the wheel): on the pointer in
+    /// use, or with `relative_buttons` on the relative pointer, without motion.
+    fn button_report(&self, wheel: i8) -> PointerReport {
+        if !self.split() {
+            return self.pointer_report(0, 0, wheel);
+        }
+        PointerReport {
+            absolute: false,
+            buttons: self.buttons,
+            x: self.x,
+            y: self.y,
+            dx: 0,
+            dy: 0,
             wheel,
             keep: false,
         }
@@ -423,11 +471,101 @@ pub struct OtgHid {
     camera: Option<Result<Arc<crate::camera::uvc::Sink>, String>>,
     /// The gadget's virtual media drive (its LUN directory), or why there is none.
     media: Option<Result<PathBuf, String>>,
+    /// The pen and touch digitizer, when the gadget has it; replaced when switched at run time.
+    digitizer: Arc<Mutex<DigiSlot>>,
+    /// Where the digitizer's node appears and how long to wait for it (run-time switch).
+    dev_root: PathBuf,
+    init_timeout: Duration,
+    /// Where the UDC's camera node is found again after a re-plug.
+    udc_root: PathBuf,
+}
+
+/// The digitizer in use and its writer thread.
+#[derive(Default)]
+struct DigiSlot {
+    dz: Option<Arc<digitizer::Digitizer>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DigiSlot {
+    /// Stop the writer and close the node (before the function is removed).
+    fn detach(&mut self) {
+        if let Some(dz) = self.dz.take() {
+            dz.lane.closed.store(true, Ordering::Release);
+            dz.lane.cv.notify_all();
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Open the digitizer's node, hand `f_hid` its GET_REPORT answers, start its writer.
+fn attach_digitizer(
+    slot: &Mutex<DigiSlot>,
+    shared: &Arc<Shared>,
+    mode: crate::hid::DigitizerMode,
+    io: Box<dyn ReportIo>,
+) {
+    let lane = Arc::new(Lane::with_queue(
+        "digitizer",
+        DEV_DIGI,
+        ReportQueue::new(queue::DIGITIZER_CAP, queue::DIGITIZER_MERGE_AT),
+    ));
+    let (l, sh) = (lane.clone(), shared.clone());
+    let t = std::thread::Builder::new()
+        .name("hid-otg-digi".into())
+        .spawn(move || writer_loop(l, vec![io], sh))
+        .expect("spawn thread");
+    let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+    g.detach();
+    g.dz = Some(Arc::new(digitizer::Digitizer::new(mode, lane)));
+    g.thread = Some(t);
+    drop(g);
+    shared.tx.send_modify(|s| {
+        s.digitizer = mode.caps();
+        s.digitizer_mode = Some(mode);
+    });
+}
+
+/// [`attach_digitizer`] from the node's path.
+fn open_digitizer(
+    slot: &Mutex<DigiSlot>,
+    shared: &Arc<Shared>,
+    mode: crate::hid::DigitizerMode,
+    node: &Path,
+    timeout: Duration,
+) -> anyhow::Result<()> {
+    let f = open_device(node, false, timeout)?;
+    match digitizer::preload_get_report(&f, mode) {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() == Some(libc::ENOTTY) => tracing::warn!(
+            "hid/otg: this kernel's f_hid cannot answer GET_REPORT (no \
+             GADGET_HID_WRITE_GET_REPORT, kernel 6.12 or later has it): the host reads zeros for \
+             the touchscreen's Contact Count Maximum (Linux falls back to the descriptor; Windows \
+             may not start the touchscreen)"
+        ),
+        Err(e) => {
+            tracing::warn!("hid/otg: handing the digitizer's GET_REPORT answers to f_hid: {e}")
+        }
+    }
+    tracing::info!("hid/otg: digitizer ({}) {}", mode.name(), node.display());
+    attach_digitizer(slot, shared, mode, Box::new(f));
+    Ok(())
 }
 
 /// Open the bound gadget's UVC video node and start its sink (the gadget is off the bus until
 /// this subscribes). The node appears with the bind; give it a moment.
 fn start_uvc(g: &Gadget, udc_root: &Path) -> anyhow::Result<Arc<crate::camera::uvc::Sink>> {
+    Ok(crate::camera::uvc::Sink::start(
+        open_uvc(g, udc_root)?,
+        g.camera_frames().to_vec(),
+        crate::camera::MAXPACKET,
+    ))
+}
+
+/// The bound gadget's UVC video node, opened and subscribed.
+fn open_uvc(g: &Gadget, udc_root: &Path) -> anyhow::Result<Box<dyn crate::camera::uvc::UvcIo>> {
     use crate::camera::uvc;
     let t = Instant::now();
     let node = loop {
@@ -447,11 +585,54 @@ fn start_uvc(g: &Gadget, udc_root: &Path) -> anyhow::Result<Arc<crate::camera::u
     };
     let io = uvc::V4l2Uvc::open(&node)
         .map_err(|e| anyhow::anyhow!("opening {}: {e}", node.display()))?;
-    Ok(uvc::Sink::start(
-        Box::new(io),
-        g.camera_frames().to_vec(),
-        crate::camera::MAXPACKET,
-    ))
+    Ok(Box::new(io))
+}
+
+/// Around an unbind and bind of a gadget that serves the camera: the camera's sink stops
+/// before ([`CameraPause::new`]) and serves the new node after ([`CameraPause::resume`]).
+struct CameraPause {
+    sink: Option<Arc<crate::camera::uvc::Sink>>,
+}
+
+impl CameraPause {
+    fn new(sink: Option<Arc<crate::camera::uvc::Sink>>) -> Self {
+        if let Some(s) = &sink {
+            tracing::info!("hid/otg: stopping the camera for the re-plug");
+            s.pause();
+        }
+        Self { sink }
+    }
+
+    /// Serve the camera again on the gadget bound again. When that fails the gadget, which
+    /// stays off the bus without it, is bound again without the camera so keyboard and mouse
+    /// work. `None`, or what happened to the camera (`"; ..."`, to append to a message).
+    fn resume(self, gadget: &Mutex<Option<Gadget>>, udc_root: &Path) -> String {
+        let Some(sink) = self.sink else {
+            return String::new();
+        };
+        let mut g = gadget.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(g) = g.as_mut() else {
+            return String::new();
+        };
+        match open_uvc(g, udc_root) {
+            Ok(io) => {
+                sink.resume(io);
+                tracing::info!("hid/otg: camera served again after the re-plug");
+                "; the camera was stopped and started again".into()
+            }
+            Err(e) => {
+                let why = format!("the camera could not be started again after the re-plug: {e:#}");
+                tracing::warn!("hid/otg: {why}");
+                sink.fail(why.clone());
+                match g.drop_camera(&why) {
+                    Ok(()) => format!(
+                        "; {why}, the USB gadget runs without the camera until unkvm restarts"
+                    ),
+                    Err(e2) => format!("; {why}, and removing it failed too: {e2:#}"),
+                }
+            }
+        }
+    }
 }
 
 fn open_device(path: &Path, rw: bool, timeout: Duration) -> anyhow::Result<File> {
@@ -552,6 +733,10 @@ fn writer_loop<T: Report>(lane: Arc<Lane<T>>, mut devs: Vec<Box<dyn ReportIo>>, 
         let (r, clears) = {
             let mut g = lane.lock();
             loop {
+                if lane.closed.load(Ordering::Acquire) {
+                    g.busy = false;
+                    return;
+                }
                 if let Some(deadline) = sh.stopping() {
                     if g.q.is_empty() || Instant::now() >= deadline {
                         g.busy = false;
@@ -699,6 +884,7 @@ impl OtgHid {
         let kbd_reader = kbd.try_clone()?;
         let mic = gadget.microphone();
         let media = gadget.media();
+        let gadget_digitizer = gadget.digitizer();
         match &media {
             Some(Ok(lun)) => tracing::info!(
                 "hid/otg: virtual media drive {} bound ({})",
@@ -738,6 +924,29 @@ impl OtgHid {
             !cfg.relative_mouse,
             Some(gadget),
         );
+        me.set_relative_buttons(cfg.relative_buttons);
+        me.dev_root = cfg.dev_root.clone();
+        me.init_timeout = timeout;
+        let mut mode_now = cfg.digitizer;
+        match gadget_digitizer {
+            Some(Ok(node)) => {
+                if let Err(e) =
+                    open_digitizer(&me.digitizer, &me.shared, cfg.digitizer, &node, timeout)
+                {
+                    tracing::warn!("hid/otg: no digitizer: {e:#}");
+                }
+            }
+            Some(Err(e)) => {
+                tracing::warn!("hid/otg: no digitizer function: {e}");
+                mode_now = crate::hid::DigitizerMode::Off;
+            }
+            None => {}
+        }
+        me.shared.tx.send_modify(|s| {
+            s.digitizer_mode = Some(mode_now);
+            s.digitizer_saved = Some(cfg.digitizer);
+        });
+        me.udc_root = cfg.udc_root.clone();
         me.microphone = mic;
         me.camera = camera;
         me.media = media;
@@ -776,11 +985,16 @@ impl OtgHid {
         } else {
             MouseOutput::UsbRel
         });
+        let digi_path = gadget
+            .as_ref()
+            .and_then(|g| g.digitizer())
+            .and_then(Result::ok);
         let paths: [Option<&Path>; DEVICES] = match &gadget {
             Some(g) => [
                 Some(g.keyboard_device()),
                 Some(g.pointer_device()),
                 Some(g.pointer_rel_device()),
+                digi_path.as_deref(),
             ],
             None => [None; DEVICES],
         };
@@ -834,6 +1048,7 @@ impl OtgHid {
                 x: 0,
                 y: 0,
                 absolute,
+                relative_buttons: false,
                 kbd_dirty: false,
             }),
             shared,
@@ -845,6 +1060,44 @@ impl OtgHid {
             microphone: None,
             camera: None,
             media: None,
+            digitizer: Default::default(),
+            dev_root: PathBuf::from("/dev"),
+            init_timeout: Duration::from_secs(5),
+            udc_root: PathBuf::from("/sys/class/udc"),
+        }
+    }
+
+    /// Add the digitizer: its writer thread and the capability in the state (tests).
+    #[cfg(test)]
+    pub(crate) fn attach_digitizer(&self, mode: crate::hid::DigitizerMode, io: Box<dyn ReportIo>) {
+        attach_digitizer(&self.digitizer, &self.shared, mode, io);
+    }
+
+    /// The digitizer in use.
+    fn dz(&self) -> Option<Arc<digitizer::Digitizer>> {
+        self.digitizer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dz
+            .clone()
+    }
+
+    fn push_digi(&self, reports: impl IntoIterator<Item = DigitizerReport>) {
+        let Some(dz) = self.dz() else { return };
+        for r in reports {
+            self.shared.counters()[DEV_DIGI].queued += 1;
+            dz.lane.push(r);
+        }
+    }
+
+    /// See [`OtgConfig::relative_buttons`].
+    pub(crate) fn set_relative_buttons(&self, on: bool) {
+        self.lock().relative_buttons = on;
+        if on {
+            tracing::info!(
+                "hid/otg: the absolute pointer's buttons and wheel go out on the relative pointer \
+                 (relative_buttons)"
+            );
         }
     }
 
@@ -874,7 +1127,8 @@ impl OtgHid {
         if i.absolute == absolute {
             return;
         }
-        if i.buttons != 0 {
+        // With `relative_buttons` the buttons are on the relative pointer either way.
+        if i.buttons != 0 && !i.relative_buttons {
             let held = i.buttons;
             i.buttons = 0;
             // The old pointer's last report: no later one would release it, so a full queue
@@ -891,7 +1145,7 @@ impl OtgHid {
     /// Wait until every queued report was written or given up. For tests and stopping.
     pub(crate) fn wait_idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
-        while !(self.kbd.idle() && self.ptr.idle()) {
+        while !(self.kbd.idle() && self.ptr.idle() && self.dz().is_none_or(|d| d.lane.idle())) {
             if Instant::now() >= end {
                 return false;
             }
@@ -910,13 +1164,30 @@ struct ResetCtx {
     udc_state: Option<PathBuf>,
     /// The absolute pointer's position, for its "no button" report.
     at: (u16, u16),
+    /// The digitizer, when the gadget has it: its pen and fingers are lifted too.
+    digitizer: Option<Arc<digitizer::Digitizer>>,
+    /// Release reports queued by the last [`ResetCtx::release_queues`].
+    released: std::sync::atomic::AtomicUsize,
+    /// The camera's sink, stopped and served again around a re-plug.
+    camera: Option<Arc<crate::camera::uvc::Sink>>,
+    udc_root: PathBuf,
 }
 
 impl ResetCtx {
     /// Forget what is queued; queue "nothing held" on the keyboard and both pointers. The
     /// number of queued reports dropped.
     fn release_queues(&self) -> usize {
-        let dropped = self.kbd.lock().q.clear() + self.ptr.lock().q.clear();
+        let mut dropped = self.kbd.lock().q.clear() + self.ptr.lock().q.clear();
+        let mut released = 3;
+        if let Some(dz) = &self.digitizer {
+            dropped += dz.lane.lock().q.clear();
+            for r in dz.release() {
+                self.shared.counters()[DEV_DIGI].queued += 1;
+                dz.lane.push(r);
+                released += 1;
+            }
+        }
+        self.released.store(released, Ordering::Relaxed);
         let zero = |absolute| PointerReport {
             absolute,
             buttons: 0,
@@ -941,7 +1212,10 @@ impl ResetCtx {
 
     fn idle(&self, timeout: Duration) -> bool {
         let end = Instant::now() + timeout;
-        while !(self.kbd.idle() && self.ptr.idle()) {
+        while !(self.kbd.idle()
+            && self.ptr.idle()
+            && self.digitizer.as_ref().is_none_or(|d| d.lane.idle()))
+        {
             if Instant::now() >= end || self.shared.stop.load(Ordering::Acquire) {
                 return false;
             }
@@ -986,7 +1260,7 @@ impl ResetCtx {
                  so nothing is held when it does"
             ));
         }
-        if !idle || written < DEVICES as u64 {
+        if !idle || written < self.released.load(Ordering::Relaxed) as u64 {
             return Ok(format!(
                 "{what}; the release is queued, the target has not read it yet{usb_note}"
             ));
@@ -1010,19 +1284,28 @@ impl OtgHid {
             gadget: self.gadget.clone(),
             udc_state: self.udc_state.clone(),
             at: (i.x, i.y),
+            digitizer: self.dz(),
+            released: Default::default(),
+            camera: self.camera_sink(),
+            udc_root: self.udc_root.clone(),
         }
     }
 
     /// Why `replug` cannot work on this gadget, or `None`.
     fn replug_blocked(&self) -> Option<String> {
-        if matches!(self.camera, Some(Ok(_))) {
-            return Some(REPLUG_CAMERA.into());
-        }
         let g = self.gadget.lock().unwrap_or_else(|e| e.into_inner());
         match g.as_ref() {
             None => Some("Re-plug USB needs the USB gadget this unkvm built".into()),
             Some(g) if g.udc().is_empty() => Some("The USB gadget is not bound to a UDC".into()),
             Some(_) => None,
+        }
+    }
+
+    /// The camera's sink, when the gadget serves the camera.
+    fn camera_sink(&self) -> Option<Arc<crate::camera::uvc::Sink>> {
+        match &self.camera {
+            Some(Ok(s)) => Some(s.clone()),
+            _ => None,
         }
     }
 
@@ -1049,7 +1332,7 @@ impl HidBackend for OtgHid {
     /// `reset`: drop every queued report and send "nothing held" on the keyboard and both
     /// pointers (the host keeps the gadget; camera and microphone are not touched). `replug`:
     /// the same, then unbind and bind the UDC and wait for the host to configure the gadget
-    /// again; refused while the gadget serves the camera ([`REPLUG_CAMERA`]).
+    /// again; the camera, when the gadget serves it, stops before and is served again after.
     fn reset(&self, level: ResetLevel) -> Result<ResetDone, ResetError> {
         if self.shared.stop.load(Ordering::Acquire) {
             return Err(ResetError::Failed("the USB gadget is stopping".into()));
@@ -1132,11 +1415,11 @@ impl HidBackend for OtgHid {
         let bit = button_bit(button);
         if i.buttons & bit != 0 {
             i.buttons &= !bit;
-            self.send_ptr(&i, 0, 0, 0);
+            self.push_ptr(i.button_report(0));
         }
         if down {
             i.buttons |= bit;
-            self.send_ptr(&i, 0, 0, 0);
+            self.push_ptr(i.button_report(0));
         }
     }
 
@@ -1159,8 +1442,93 @@ impl HidBackend for OtgHid {
         self.send_ptr(&i, 0, 0, clamp_delta(dy));
     }
 
-    /// Release every key and button. Sends only what is needed: nothing when nothing is held.
+    /// Unbind, remake the digitizer function in `mode`, bind again (docs/digitizer.md). What is
+    /// held is released first; the target sees the gadget re-plug.
+    fn set_digitizer(&self, mode: crate::hid::DigitizerMode) -> Result<ResetDone, ResetError> {
+        if self.shared.stop.load(Ordering::Acquire) {
+            return Err(ResetError::Failed("the USB gadget is stopping".into()));
+        }
+        if self
+            .gadget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            return Err(ResetError::Unsupported(
+                "Pen & touch needs the USB gadget this unkvm built".into(),
+            ));
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if self.shared.tx.borrow().digitizer_mode == Some(mode) {
+            let _ = tx.send(Ok(format!("pen & touch is already {}", mode.name())));
+            return Ok(rx);
+        }
+        if self.shared.resetting.swap(true, Ordering::AcqRel) {
+            return Err(ResetError::Refused(
+                "A reset or a pen & touch change of the USB gadget is running".into(),
+            ));
+        }
+        // Release what is held while the host still reads; it starts empty after the re-plug.
+        self.clear();
+        self.forget_held();
+        self.shared.tx.send_modify(|s| s.busy = true);
+        let ctx = SwitchCtx {
+            shared: self.shared.clone(),
+            kbd: self.kbd.clone(),
+            ptr: self.ptr.clone(),
+            gadget: self.gadget.clone(),
+            slot: self.digitizer.clone(),
+            udc_state: self.udc_state.clone(),
+            dev_root: self.dev_root.clone(),
+            timeout: self.init_timeout,
+            camera: self.camera_sink(),
+            udc_root: self.udc_root.clone(),
+        };
+        tracing::info!("hid/otg: switching pen & touch to {}", mode.name());
+        let spawned = std::thread::Builder::new()
+            .name("hid-otg-digi-set".into())
+            .spawn(move || {
+                let r = ctx.run(mode);
+                match &r {
+                    Ok(m) => tracing::info!("hid/otg: pen & touch {}: {m}", mode.name()),
+                    Err(e) => tracing::warn!("hid/otg: pen & touch {}: {e}", mode.name()),
+                }
+                ctx.shared.tx.send_modify(|s| s.busy = false);
+                ctx.shared.resetting.store(false, Ordering::Release);
+                let _ = tx.send(r);
+            });
+        if let Err(e) = spawned {
+            self.shared.tx.send_modify(|s| s.busy = false);
+            self.shared.resetting.store(false, Ordering::Release);
+            return Err(ResetError::Failed(format!("cannot start the switch: {e}")));
+        }
+        Ok(rx)
+    }
+
+    fn digitizer_saved(&self, mode: crate::hid::DigitizerMode) {
+        self.shared
+            .tx
+            .send_modify(|s| s.digitizer_saved = Some(mode));
+    }
+
+    fn pen(&self, s: crate::hid::PenSample) {
+        if let Some(dz) = self.dz() {
+            self.push_digi(dz.pen(s));
+        }
+    }
+
+    fn touch(&self, f: crate::hid::TouchFrame) {
+        if let Some(dz) = self.dz() {
+            self.push_digi(dz.touch(&f));
+        }
+    }
+
+    /// Release every key and button, lift the pen and every finger. Sends only what is needed:
+    /// nothing when nothing is held.
     fn clear(&self) {
+        if let Some(dz) = self.dz() {
+            self.push_digi(dz.release());
+        }
         let mut i = self.lock();
         let held_kbd = i.kbd_dirty || i.mods != 0 || i.keys != [0; 6];
         i.mods = 0;
@@ -1170,7 +1538,7 @@ impl HidBackend for OtgHid {
         }
         if i.buttons != 0 {
             i.buttons = 0;
-            self.send_ptr(&i, 0, 0, 0);
+            self.push_ptr(i.button_report(0));
         }
     }
 
@@ -1192,7 +1560,19 @@ impl HidBackend for OtgHid {
         }
         self.kbd.cv.notify_all();
         self.ptr.cv.notify_all();
-        let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(dz) = self.dz() {
+            dz.lane.cv.notify_all();
+        }
+        let mut threads =
+            std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        // The digitizer's writer delivers its release like the others, then stops.
+        threads.extend(
+            self.digitizer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .thread
+                .take(),
+        );
         for h in threads {
             let _ = h.join();
         }
@@ -1246,19 +1626,128 @@ impl HidBackend for OtgHid {
     }
 }
 
+/// What the run-time digitizer switch needs on its own thread.
+struct SwitchCtx {
+    shared: Arc<Shared>,
+    kbd: Arc<Lane<KeyboardReport>>,
+    ptr: Arc<Lane<PointerReport>>,
+    gadget: Arc<Mutex<Option<Gadget>>>,
+    slot: Arc<Mutex<DigiSlot>>,
+    udc_state: Option<PathBuf>,
+    dev_root: PathBuf,
+    timeout: Duration,
+    camera: Option<Arc<crate::camera::uvc::Sink>>,
+    udc_root: PathBuf,
+}
+
+impl SwitchCtx {
+    fn idle(&self, timeout: Duration) {
+        let end = Instant::now() + timeout;
+        let digi_idle = || {
+            self.slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .dz
+                .as_ref()
+                .is_none_or(|d| d.lane.idle())
+        };
+        while !(self.kbd.idle() && self.ptr.idle() && digi_idle()) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn run(&self, mode: crate::hid::DigitizerMode) -> Result<String, ResetError> {
+        use crate::hid::DigitizerMode;
+        // The releases go out first, while the host still reads.
+        self.idle(Duration::from_millis(300));
+        let started = Instant::now();
+        self.slot.lock().unwrap_or_else(|e| e.into_inner()).detach();
+        self.shared.tx.send_modify(|s| s.digitizer = None);
+        // Reports queued for the old functions would reach the new enumeration: drop them.
+        self.kbd.lock().q.clear();
+        self.ptr.lock().q.clear();
+        let pause = CameraPause::new(self.camera.clone());
+        let made = {
+            let mut g = self.gadget.lock().unwrap_or_else(|e| e.into_inner());
+            match g.as_mut() {
+                Some(g) => g.set_digitizer(mode, &self.dev_root),
+                None => Err(anyhow::anyhow!("the USB gadget is gone")),
+            }
+        };
+        // The gadget stays off the bus until the camera's node is held again.
+        let camera_note = pause.resume(&self.gadget, &self.udc_root);
+        let (now, problem) = match made {
+            Ok(Some(node)) => {
+                match open_digitizer(&self.slot, &self.shared, mode, &node, self.timeout) {
+                    Ok(()) => (mode, None),
+                    Err(e) => (DigitizerMode::Off, Some(format!("{e:#}"))),
+                }
+            }
+            Ok(None) => (DigitizerMode::Off, None),
+            // Bound again without the digitizer, or not bound at all.
+            Err(e) => (DigitizerMode::Off, Some(format!("{e:#}"))),
+        };
+        self.shared.tx.send_modify(|s| {
+            s.digitizer_mode = Some(now);
+            if now == DigitizerMode::Off {
+                s.digitizer = None;
+            }
+        });
+        if let Some(p) = problem {
+            return Err(ResetError::Failed(format!(
+                "pen & touch could not be set to {}: {p}{camera_note}",
+                mode.name()
+            )));
+        }
+        let Some(st) = &self.udc_state else {
+            return Ok(format!(
+                "the USB gadget was re-plugged with pen & touch {}{camera_note}",
+                mode.name()
+            ));
+        };
+        let mut state = String::new();
+        while started.elapsed() < REPLUG_WAIT {
+            state = read_udc_state(st);
+            if state == "configured" {
+                return Ok(format!(
+                    "pen & touch is {}; the target configured the USB device again in {:.1} s{camera_note}",
+                    mode.name(),
+                    started.elapsed().as_secs_f64()
+                ));
+            }
+            if self.shared.stop.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(format!(
+            "pen & touch is {}, but the target has not configured the USB device again yet (USB \
+             {state}: {}){camera_note}",
+            mode.name(),
+            gadget::explain_udc_state(&state)
+        ))
+    }
+}
+
 /// "Re-plug USB" on the reset thread: the releases are queued; unbind, bind, wait for the host.
 fn replug(ctx: &ResetCtx, dropped_note: &str) -> Result<String, ResetError> {
     // The release goes out first while the host still reads (or is dropped as stale).
     ctx.idle(Duration::from_millis(300));
     let started = Instant::now();
-    {
+    let pause = CameraPause::new(ctx.camera.clone());
+    let rebound = {
         let g = ctx.gadget.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(g) = g.as_ref() else {
-            return Err(ResetError::Failed("the USB gadget is gone".into()));
-        };
-        g.rebind(REPLUG_GAP)
-            .map_err(|e| ResetError::Failed(format!("re-plug failed: {e:#}")))?;
-    }
+        match g.as_ref() {
+            None => Err(ResetError::Failed("the USB gadget is gone".into())),
+            Some(g) => g
+                .rebind(REPLUG_GAP)
+                .map_err(|e| ResetError::Failed(format!("re-plug failed: {e:#}"))),
+        }
+    };
+    // The gadget stays off the bus until the camera's node is held again.
+    let camera_note = pause.resume(&ctx.gadget, &ctx.udc_root);
+    rebound?;
+    let dropped_note = &format!("{dropped_note}{camera_note}");
     let Some(_) = &ctx.udc_state else {
         return Ok(format!("re-plugged the USB gadget{dropped_note}"));
     };
@@ -1267,6 +1756,10 @@ fn replug(ctx: &ResetCtx, dropped_note: &str) -> Result<String, ResetError> {
         state = ctx.udc().unwrap_or_default();
         if state == "configured" {
             let before = ctx.shared.counters().clone();
+            // The host enumerated the digitizer again: nothing of it is held.
+            if let Some(dz) = &ctx.digitizer {
+                dz.forget();
+            }
             ctx.release_queues();
             return ctx.finish(
                 &before,

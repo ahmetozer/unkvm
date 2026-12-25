@@ -35,6 +35,10 @@ pub fn merged(k: Option<&HidState>, p: Option<&HidState>) -> HidState {
         s.mouse_absolute = p.mouse_absolute;
         s.mouse_output = p.mouse_output;
         s.mouse_switchable = p.mouse_switchable;
+        s.digitizer = p.digitizer.filter(|_| p.online);
+        s.digitizer_mode = p.digitizer_mode;
+        s.digitizer_saved = p.digitizer_saved;
+        s.digitizer_note = p.digitizer_note.clone();
         if k.is_none() {
             s.connected = p.connected;
         }
@@ -109,6 +113,30 @@ impl Drop for RoutedHid {
 }
 
 impl HidBackend for RoutedHid {
+    fn set_digitizer(&self, mode: DigitizerMode) -> Result<ResetDone, ResetError> {
+        match &self.pointer {
+            Some(p) => p.set_digitizer(mode),
+            None => Err(ResetError::Unsupported("No pointer device".into())),
+        }
+    }
+    fn digitizer_saved(&self, mode: DigitizerMode) {
+        if let Some(p) = &self.pointer {
+            p.digitizer_saved(mode);
+        }
+    }
+    fn save_digitizer_remote(&self, mode: DigitizerMode) -> Option<ResetDone> {
+        self.pointer.as_ref()?.save_digitizer_remote(mode)
+    }
+    fn pen(&self, s: super::PenSample) {
+        if let Some(p) = &self.pointer {
+            p.pen(s);
+        }
+    }
+    fn touch(&self, f: super::TouchFrame) {
+        if let Some(p) = &self.pointer {
+            p.touch(f);
+        }
+    }
     fn key(&self, key: Key, down: bool) {
         if let Some(k) = &self.keyboard {
             k.key(key, down);

@@ -10,6 +10,7 @@ mod doctor;
 mod hid;
 mod install;
 mod link;
+mod mcp;
 mod media;
 mod mic;
 mod nat;
@@ -155,12 +156,82 @@ enum Cmd {
     /// The link to a helper instance (docs/link.md)
     #[command(subcommand)]
     Link(LinkCmd),
+    /// Access tokens for MCP clients such as Claude Code (docs/mcp.md)
+    #[command(subcommand)]
+    McpToken(McpTokenCmd),
     /// Set the login password (stored as an argon2 hash in the config file)
     Passwd {
         /// Read the password from one line of stdin instead of prompting
         #[arg(long)]
         stdin: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum McpTokenCmd {
+    /// Make a token and add its hash to the config file as a [[mcp.token]] entry. The token is
+    /// printed once and stored nowhere; restart unkvm to use it
+    Add {
+        /// A name for it (letters, digits, '.', '_', '-'), e.g. claude-laptop
+        name: String,
+        /// What it may do: view, control, media (comma separated)
+        #[arg(long, value_delimiter = ',', default_value = "view,control")]
+        scopes: Vec<String>,
+    },
+    /// List the tokens of the config file (names and scopes)
+    List,
+    /// Remove a token from the config file (revoked at the next start)
+    Remove { name: String },
+}
+
+fn mcp_token_cmd(cmd: &McpTokenCmd, config_path: &std::path::Path) -> anyhow::Result<()> {
+    match cmd {
+        McpTokenCmd::Add { name, scopes } => {
+            let mut sc = Vec::new();
+            for s in scopes {
+                sc.push(mcp::Scope::parse(s).ok_or_else(|| {
+                    anyhow::anyhow!("unknown scope {s:?}: use view, control, media")
+                })?);
+            }
+            let token = mcp::token::add(config_path, name, &sc)?;
+            let cfg = Config::load(Some(config_path))?;
+            println!("token for {name:?} ({}):", mcp::Scopes::new(sc).text());
+            println!();
+            println!("  {token}");
+            println!();
+            println!(
+                "It is shown only now; {} holds only its hash.",
+                config_path.display()
+            );
+            if !cfg.mcp.enabled {
+                println!("MCP is off: set [mcp] enabled = true in the config file.");
+            }
+            println!("Restart unkvm, then on the AI client's computer (docs/mcp.md):");
+            println!(
+                "  claude mcp add --transport http unkvm {}://<device>:{}/mcp --header \"Authorization: Bearer {token}\"",
+                if cfg.mcp.http_listen.is_empty() && cfg.tls.enabled { "https" } else { "http" },
+                if cfg.mcp.http_listen.is_empty() {
+                    cfg.server.listen.rsplit(':').next().unwrap_or("8080").to_string()
+                } else {
+                    cfg.mcp.http_listen.rsplit(':').next().unwrap_or("8081").to_string()
+                }
+            );
+        }
+        McpTokenCmd::List => {
+            let cfg = Config::load(Some(config_path))?;
+            for l in mcp::token::list_lines(&cfg.mcp.tokens) {
+                println!("{l}");
+            }
+        }
+        McpTokenCmd::Remove { name } => {
+            if mcp::token::remove(config_path, name)? {
+                println!("removed {name:?}; restart unkvm for it to take effect");
+            } else {
+                anyhow::bail!("no token named {name:?}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -293,6 +364,9 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| config::DEFAULT_PATH.into());
     if let Some(Cmd::Passwd { stdin }) = &cli.command {
         return passwd(&config_path, *stdin);
+    }
+    if let Some(Cmd::McpToken(c)) = &cli.command {
+        return mcp_token_cmd(c, &config_path);
     }
 
     if let Some(Cmd::Install(o)) = &cli.command {
@@ -513,6 +587,8 @@ async fn main() -> anyhow::Result<()> {
                  a side, x + width and y + height at most 100"
             )
         })?,
+        bars: cfg.hid.pointer_bars,
+        content: None,
     };
     cfg.hid
         .keep_awake
@@ -527,11 +603,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.hid.keep_awake
     };
     let ctrl = control::Control::new(hid.clone(), cfg.control.clone())
-        .with_pointer(
-            pointer,
-            Some(config_path.clone()),
-            std::sync::Arc::new(state::fs_readonly),
-        )
+        .with_pointer(pointer)
         .with_keep_awake(keep_awake, forward);
     if forward {
         if let Some(l) = &link {
@@ -581,6 +653,10 @@ async fn main() -> anyhow::Result<()> {
             cam_sink.as_ref().ok().cloned(),
             media.clone(),
         )?;
+        let h = link::helper::Helper {
+            config_path: Some(config_path.clone()),
+            ..h
+        };
         let task = tokio::spawn(link::helper::run(h));
         if !cfg.server.listen_set {
             tracing::info!(
@@ -663,6 +739,7 @@ async fn main() -> anyhow::Result<()> {
         ),
     };
     let mut state = web::AppState::start(&cfg, &ctrl, Some(mic))?;
+    state.helper = helper;
     // The drive is the helper's: `/api/media` goes over the link.
     state.media_forward = link.as_ref().filter(|_| media_remote).map(|l| l.media());
     state.link = link;
