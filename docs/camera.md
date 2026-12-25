@@ -101,8 +101,10 @@ userspace opens the function's video node and subscribes to its events.** So unk
 right after binding, before it declares the gadget up, and holds the node for as long as it
 runs. If that fails (no `usb_f_uvc`, no video node, the node will not open), the gadget is torn
 down and built again **without the camera** (keyboard, mouse and microphone as before; the
-reason is logged and shown as the camera's `reason`). Composition changes only at start: there
-is no runtime rebind (dwc2 has hung on teardown).
+reason is logged and shown as the camera's `reason`). Composition changes only at start, and at
+a re-plug ("Re-plug USB", switching pen & touch, [gadget.md](gadget.md) "Reset"): the sink stops
+before the unbind (as at shutdown, below) and serves the new video node after the bind; when it
+cannot, the gadget is bound again without the camera and the result says so.
 
 The video node is found below the UDC (`/sys/class/udc/<udc>/device/gadget*/video4linux/`), never
 by number (a Pi has a dozen codec nodes).

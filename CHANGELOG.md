@@ -27,7 +27,10 @@ First public version.
   GET_REPORT ioctl; pen and touch forwarded to a USB helper over the link. The mode can be
   changed at run time (Settings › Input "Pen & touch", `PUT /api/hid/digitizer`, MCP
   `settings_set` `digitizer`; the gadget re-plugs), also on a USB helper, and is written by the
-  web UI's Save into the config file of the instance with the gadget.
+  web UI's Save into the config file of the instance with the gadget. With the camera on the
+  gadget, the switch and "Re-plug USB" stop the camera and serve it again after the re-plug
+  (before, re-plug was refused there); a camera that cannot start again is removed so keyboard
+  and mouse keep working.
 - Settings › Input: "Pen & touch" switches the USB digitizer (Off / Pen / Touch / Pen + touch)
   at run time after a confirmation; palm rejection in Touchscreen mode ignores fingers while the
   pen is near and for 0.3 s after ("Ignore touch while the pen is near", on by default, per

@@ -50,8 +50,7 @@ The `hid` message also carries:
   pointer (this one's USB gadget, or the USB helper's) can switch its digitizer at run time and
   this is the mode in force. `null` or absent (no USB gadget, an older unkvm or helper): it
   cannot be set from here; the page hides the setting.
-- `digitizer_note`: `null`, or why it cannot be changed now (the gadget also serves the camera,
-  the helper is not connected...): the page shows the setting disabled with this text.
+- `digitizer_note`: `null`, or why it cannot be changed now: the page shows the setting disabled with this text.
 
 `PUT /api/hid/digitizer` `{"mode": "pen+touch"}` switches it (login required). The target sees
 the USB device re-plug: keyboard and mouse drop for a few seconds; what is held is released
@@ -227,9 +226,15 @@ thread of its own; the `hid` state is `busy` meanwhile:
 5. Wait up to 8 s for the host to configure the device again and say so.
 
 If the new function cannot be made, the gadget is bound again without it (`digitizer_mode`
-"off") and the error is the answer. Refused while the gadget serves the camera (as "Re-plug
-USB": a re-plug removes the UVC node under the running camera), with `digitizer_note` saying so;
-refused while a reset or another switch runs. The mock backend switches at once.
+"off") and the error is the answer. Refused while a reset or another switch runs. The mock
+backend switches at once.
+
+With the camera on the gadget, its sink stops first (as at shutdown: no STREAMOFF while the host
+streams, the node is closed), and after the bind it opens the new video node and serves it again
+(the gadget stays off the bus until it does; the same `Sink`, so the browser's frames keep
+going to it). If the camera cannot be served again, the gadget is unbound once more, the UVC
+function removed and the gadget bound without it, so keyboard and mouse work; the result says
+so ("the camera could not be started again ..."), and the camera stays off until unkvm restarts.
 
 The unsaved-changes list compares the mode in force with `digitizer_saved` (the mode in the
 config file of the instance with the gadget, which that instance tracks); Save writes

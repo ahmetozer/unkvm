@@ -254,7 +254,7 @@ helper in 1.2 s: released every key and button; the target read the release.") o
 ("The USB helper is not connected: nothing was reset."), cleared after 8 s
 (`lib/hidreset.ts`). When nothing can be reset now (`reset_levels` empty) the button shows
 `reset_note` at once instead of asking. `reset_note` (for example the missing `hid.reset_pin`
-of an MCU, the camera that blocks a re-plug) is also in the help text, and only there.
+of an MCU) is also in the help text, and only there.
 While the toolbar is hidden, a red chip at the bottom says the HID does
 not answer and a smaller chip names a yellow device, so the state stays visible without
 covering the picture's centre.

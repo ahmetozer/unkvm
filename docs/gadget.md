@@ -124,8 +124,8 @@ endpoint (with every other function too, 7 IN: all of the Zero 2 W's). It is opt
 same reasons as the microphone, and when the gadget cannot be built with it, it is left out
 last of the optional functions (the fallback below). It can be switched at run time (Settings ›
 Input "Pen & touch"): the gadget is unbound, `hid.usb3` remade, and bound again, a re-plug of
-the whole gadget ([digitizer.md](digitizer.md) "Switching at run time"); refused while the
-gadget serves the camera.
+the whole gadget ([digitizer.md](digitizer.md) "Switching at run time"); the camera, when the
+gadget serves it, is stopped and served again around it as for "Re-plug USB".
 
 ## Lifecycle
 
@@ -192,7 +192,7 @@ helper's) has two levels here (`HidBackend::reset`, `src/hid/otg/mod.rs`):
 | Level | What it does | Camera, microphone | Offered |
 |---|---|---|---|
 | `reset` (button "Reset") | forgets the held keys and buttons, drops every queued report, writes "nothing held" to the keyboard, the absolute and the relative pointer, waits up to 2 s for the writes | untouched; the USB connection stays | always |
-| `replug` ("Re-plug USB" in the confirmation) | the same, then unbinds the gadget from the UDC (`UDC` file), 0.5 s later binds it again, waits up to 8 s for the host to configure it, writes "nothing held" again | the whole gadget drops: the microphone pauses (the player opens the sound card again at the next stream) | only when the gadget does not serve the camera |
+| `replug` ("Re-plug USB" in the confirmation) | the same, then unbinds the gadget from the UDC (`UDC` file), 0.5 s later binds it again, waits up to 8 s for the host to configure it, writes "nothing held" again | the whole gadget drops: the microphone pauses (the player opens the sound card again at the next stream) | always (with the camera: stopped and served again around it) |
 
 Why these two: a gadget has no microcontroller to reset; what can be stuck is state (a key the
 target believes held, a backlog of reports for a host that stopped reading), which `reset` clears
@@ -203,10 +203,12 @@ the bind, so the open files stay valid (writes fail with `ESHUTDOWN` while unbou
 writers already treat as "host not reading"); a write that fails otherwise after the re-plug is
 reported as a failed reset.
 
-Re-plug is refused while the gadget serves the camera (`reset_note` says so): the unbind removes
-the UVC function's video node under the running camera sink, and closing a UVC node while the host
-streams has crashed dwc2 (kernel 6.6, docs/camera.md). The camera sink does not re-open its node.
-Restart unkvm on the device to re-plug everything. The result says what happened: "the target read
+With the camera on the gadget, its sink stops first (as at shutdown: no STREAMOFF while the host
+streams, the node is closed), and after the bind it opens the new video node and serves it again
+(the gadget stays off the bus until it does; the same `Sink`, so the browser's frames keep
+going to it). If the camera cannot be served again, the gadget is unbound once more, the UVC
+function removed and the gadget bound without it, so keyboard and mouse work; the result says
+so, and the camera stays off until unkvm restarts. The result says what happened: "the target read
 the release", "the target is not reading the USB keyboard and mouse now (USB suspended), so nothing
 is held when it does", "re-plugged the USB gadget, the target configured it again in 1.3 s", or the
 failed write / the state the host left it in.

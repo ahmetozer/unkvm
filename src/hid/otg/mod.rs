@@ -181,15 +181,6 @@ const RESET_FLUSH: Duration = Duration::from_secs(2);
 const REPLUG_GAP: Duration = Duration::from_millis(500);
 /// "Re-plug USB": the host has this long to configure the gadget again.
 const REPLUG_WAIT: Duration = Duration::from_secs(8);
-/// Why the digitizer cannot be switched at run time on a gadget that serves the camera.
-pub const DIGITIZER_CAMERA: &str = "Pen & touch cannot be changed while this USB gadget also \
-     serves the camera (switching re-plugs the gadget, which the camera does not survive); set \
-     [hid.otg] digitizer in the config file and restart unkvm instead";
-/// Why "Re-plug USB" is not offered on a gadget that serves the camera.
-pub const REPLUG_CAMERA: &str = "Re-plug USB is off: this USB gadget also serves the camera, \
-     whose video node a re-plug would remove under the running camera (a closing UVC node \
-     while the host streams has crashed the dwc2 driver); restart unkvm on the device instead";
-
 /// Device indexes in [`Shared::counters`].
 const DEV_KBD: usize = 0;
 const DEV_ABS: usize = 1 + PTR_ABS;
@@ -485,6 +476,8 @@ pub struct OtgHid {
     /// Where the digitizer's node appears and how long to wait for it (run-time switch).
     dev_root: PathBuf,
     init_timeout: Duration,
+    /// Where the UDC's camera node is found again after a re-plug.
+    udc_root: PathBuf,
 }
 
 /// The digitizer in use and its writer thread.
@@ -564,6 +557,15 @@ fn open_digitizer(
 /// Open the bound gadget's UVC video node and start its sink (the gadget is off the bus until
 /// this subscribes). The node appears with the bind; give it a moment.
 fn start_uvc(g: &Gadget, udc_root: &Path) -> anyhow::Result<Arc<crate::camera::uvc::Sink>> {
+    Ok(crate::camera::uvc::Sink::start(
+        open_uvc(g, udc_root)?,
+        g.camera_frames().to_vec(),
+        crate::camera::MAXPACKET,
+    ))
+}
+
+/// The bound gadget's UVC video node, opened and subscribed.
+fn open_uvc(g: &Gadget, udc_root: &Path) -> anyhow::Result<Box<dyn crate::camera::uvc::UvcIo>> {
     use crate::camera::uvc;
     let t = Instant::now();
     let node = loop {
@@ -583,11 +585,54 @@ fn start_uvc(g: &Gadget, udc_root: &Path) -> anyhow::Result<Arc<crate::camera::u
     };
     let io = uvc::V4l2Uvc::open(&node)
         .map_err(|e| anyhow::anyhow!("opening {}: {e}", node.display()))?;
-    Ok(uvc::Sink::start(
-        Box::new(io),
-        g.camera_frames().to_vec(),
-        crate::camera::MAXPACKET,
-    ))
+    Ok(Box::new(io))
+}
+
+/// Around an unbind and bind of a gadget that serves the camera: the camera's sink stops
+/// before ([`CameraPause::new`]) and serves the new node after ([`CameraPause::resume`]).
+struct CameraPause {
+    sink: Option<Arc<crate::camera::uvc::Sink>>,
+}
+
+impl CameraPause {
+    fn new(sink: Option<Arc<crate::camera::uvc::Sink>>) -> Self {
+        if let Some(s) = &sink {
+            tracing::info!("hid/otg: stopping the camera for the re-plug");
+            s.pause();
+        }
+        Self { sink }
+    }
+
+    /// Serve the camera again on the gadget bound again. When that fails the gadget, which
+    /// stays off the bus without it, is bound again without the camera so keyboard and mouse
+    /// work. `None`, or what happened to the camera (`"; ..."`, to append to a message).
+    fn resume(self, gadget: &Mutex<Option<Gadget>>, udc_root: &Path) -> String {
+        let Some(sink) = self.sink else {
+            return String::new();
+        };
+        let mut g = gadget.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(g) = g.as_mut() else {
+            return String::new();
+        };
+        match open_uvc(g, udc_root) {
+            Ok(io) => {
+                sink.resume(io);
+                tracing::info!("hid/otg: camera served again after the re-plug");
+                "; the camera was stopped and started again".into()
+            }
+            Err(e) => {
+                let why = format!("the camera could not be started again after the re-plug: {e:#}");
+                tracing::warn!("hid/otg: {why}");
+                sink.fail(why.clone());
+                match g.drop_camera(&why) {
+                    Ok(()) => format!(
+                        "; {why}, the USB gadget runs without the camera until unkvm restarts"
+                    ),
+                    Err(e2) => format!("; {why}, and removing it failed too: {e2:#}"),
+                }
+            }
+        }
+    }
 }
 
 fn open_device(path: &Path, rw: bool, timeout: Duration) -> anyhow::Result<File> {
@@ -897,12 +942,11 @@ impl OtgHid {
             }
             None => {}
         }
-        let note = matches!(camera, Some(Ok(_))).then(|| DIGITIZER_CAMERA.to_string());
         me.shared.tx.send_modify(|s| {
             s.digitizer_mode = Some(mode_now);
             s.digitizer_saved = Some(cfg.digitizer);
-            s.digitizer_note = note;
         });
+        me.udc_root = cfg.udc_root.clone();
         me.microphone = mic;
         me.camera = camera;
         me.media = media;
@@ -1019,6 +1063,7 @@ impl OtgHid {
             digitizer: Default::default(),
             dev_root: PathBuf::from("/dev"),
             init_timeout: Duration::from_secs(5),
+            udc_root: PathBuf::from("/sys/class/udc"),
         }
     }
 
@@ -1123,6 +1168,9 @@ struct ResetCtx {
     digitizer: Option<Arc<digitizer::Digitizer>>,
     /// Release reports queued by the last [`ResetCtx::release_queues`].
     released: std::sync::atomic::AtomicUsize,
+    /// The camera's sink, stopped and served again around a re-plug.
+    camera: Option<Arc<crate::camera::uvc::Sink>>,
+    udc_root: PathBuf,
 }
 
 impl ResetCtx {
@@ -1238,19 +1286,26 @@ impl OtgHid {
             at: (i.x, i.y),
             digitizer: self.dz(),
             released: Default::default(),
+            camera: self.camera_sink(),
+            udc_root: self.udc_root.clone(),
         }
     }
 
     /// Why `replug` cannot work on this gadget, or `None`.
     fn replug_blocked(&self) -> Option<String> {
-        if matches!(self.camera, Some(Ok(_))) {
-            return Some(REPLUG_CAMERA.into());
-        }
         let g = self.gadget.lock().unwrap_or_else(|e| e.into_inner());
         match g.as_ref() {
             None => Some("Re-plug USB needs the USB gadget this unkvm built".into()),
             Some(g) if g.udc().is_empty() => Some("The USB gadget is not bound to a UDC".into()),
             Some(_) => None,
+        }
+    }
+
+    /// The camera's sink, when the gadget serves the camera.
+    fn camera_sink(&self) -> Option<Arc<crate::camera::uvc::Sink>> {
+        match &self.camera {
+            Some(Ok(s)) => Some(s.clone()),
+            _ => None,
         }
     }
 
@@ -1277,7 +1332,7 @@ impl HidBackend for OtgHid {
     /// `reset`: drop every queued report and send "nothing held" on the keyboard and both
     /// pointers (the host keeps the gadget; camera and microphone are not touched). `replug`:
     /// the same, then unbind and bind the UDC and wait for the host to configure the gadget
-    /// again; refused while the gadget serves the camera ([`REPLUG_CAMERA`]).
+    /// again; the camera, when the gadget serves it, stops before and is served again after.
     fn reset(&self, level: ResetLevel) -> Result<ResetDone, ResetError> {
         if self.shared.stop.load(Ordering::Acquire) {
             return Err(ResetError::Failed("the USB gadget is stopping".into()));
@@ -1393,9 +1448,6 @@ impl HidBackend for OtgHid {
         if self.shared.stop.load(Ordering::Acquire) {
             return Err(ResetError::Failed("the USB gadget is stopping".into()));
         }
-        if matches!(self.camera, Some(Ok(_))) {
-            return Err(ResetError::Refused(DIGITIZER_CAMERA.into()));
-        }
         if self
             .gadget
             .lock()
@@ -1429,6 +1481,8 @@ impl HidBackend for OtgHid {
             udc_state: self.udc_state.clone(),
             dev_root: self.dev_root.clone(),
             timeout: self.init_timeout,
+            camera: self.camera_sink(),
+            udc_root: self.udc_root.clone(),
         };
         tracing::info!("hid/otg: switching pen & touch to {}", mode.name());
         let spawned = std::thread::Builder::new()
@@ -1582,6 +1636,8 @@ struct SwitchCtx {
     udc_state: Option<PathBuf>,
     dev_root: PathBuf,
     timeout: Duration,
+    camera: Option<Arc<crate::camera::uvc::Sink>>,
+    udc_root: PathBuf,
 }
 
 impl SwitchCtx {
@@ -1610,13 +1666,16 @@ impl SwitchCtx {
         // Reports queued for the old functions would reach the new enumeration: drop them.
         self.kbd.lock().q.clear();
         self.ptr.lock().q.clear();
+        let pause = CameraPause::new(self.camera.clone());
         let made = {
             let mut g = self.gadget.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(g) = g.as_mut() else {
-                return Err(ResetError::Failed("the USB gadget is gone".into()));
-            };
-            g.set_digitizer(mode, &self.dev_root)
+            match g.as_mut() {
+                Some(g) => g.set_digitizer(mode, &self.dev_root),
+                None => Err(anyhow::anyhow!("the USB gadget is gone")),
+            }
         };
+        // The gadget stays off the bus until the camera's node is held again.
+        let camera_note = pause.resume(&self.gadget, &self.udc_root);
         let (now, problem) = match made {
             Ok(Some(node)) => {
                 match open_digitizer(&self.slot, &self.shared, mode, &node, self.timeout) {
@@ -1636,13 +1695,13 @@ impl SwitchCtx {
         });
         if let Some(p) = problem {
             return Err(ResetError::Failed(format!(
-                "pen & touch could not be set to {}: {p}",
+                "pen & touch could not be set to {}: {p}{camera_note}",
                 mode.name()
             )));
         }
         let Some(st) = &self.udc_state else {
             return Ok(format!(
-                "the USB gadget was re-plugged with pen & touch {}",
+                "the USB gadget was re-plugged with pen & touch {}{camera_note}",
                 mode.name()
             ));
         };
@@ -1651,7 +1710,7 @@ impl SwitchCtx {
             state = read_udc_state(st);
             if state == "configured" {
                 return Ok(format!(
-                    "pen & touch is {}; the target configured the USB device again in {:.1} s",
+                    "pen & touch is {}; the target configured the USB device again in {:.1} s{camera_note}",
                     mode.name(),
                     started.elapsed().as_secs_f64()
                 ));
@@ -1663,7 +1722,7 @@ impl SwitchCtx {
         }
         Ok(format!(
             "pen & touch is {}, but the target has not configured the USB device again yet (USB \
-             {state}: {})",
+             {state}: {}){camera_note}",
             mode.name(),
             gadget::explain_udc_state(&state)
         ))
@@ -1675,14 +1734,20 @@ fn replug(ctx: &ResetCtx, dropped_note: &str) -> Result<String, ResetError> {
     // The release goes out first while the host still reads (or is dropped as stale).
     ctx.idle(Duration::from_millis(300));
     let started = Instant::now();
-    {
+    let pause = CameraPause::new(ctx.camera.clone());
+    let rebound = {
         let g = ctx.gadget.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(g) = g.as_ref() else {
-            return Err(ResetError::Failed("the USB gadget is gone".into()));
-        };
-        g.rebind(REPLUG_GAP)
-            .map_err(|e| ResetError::Failed(format!("re-plug failed: {e:#}")))?;
-    }
+        match g.as_ref() {
+            None => Err(ResetError::Failed("the USB gadget is gone".into())),
+            Some(g) => g
+                .rebind(REPLUG_GAP)
+                .map_err(|e| ResetError::Failed(format!("re-plug failed: {e:#}"))),
+        }
+    };
+    // The gadget stays off the bus until the camera's node is held again.
+    let camera_note = pause.resume(&ctx.gadget, &ctx.udc_root);
+    rebound?;
+    let dropped_note = &format!("{dropped_note}{camera_note}");
     let Some(_) = &ctx.udc_state else {
         return Ok(format!("re-plugged the USB gadget{dropped_note}"));
     };

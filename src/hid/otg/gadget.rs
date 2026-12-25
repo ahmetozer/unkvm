@@ -920,6 +920,32 @@ impl Gadget {
         }
     }
 
+    /// The camera could not be served again after a re-plug (the whole gadget stays off the bus
+    /// without it): unbind, remove the UVC function, bind again, so keyboard and mouse work.
+    pub fn drop_camera(&mut self, why: &str) -> Result<()> {
+        if !self.live || self.udc.is_empty() {
+            bail!("the gadget is not bound to a UDC");
+        }
+        let udc_file = self.path.join("UDC");
+        tracing::warn!("hid/otg: removing the camera function from the gadget: {why}");
+        fs::write(&udc_file, "\n").with_context(|| format!("unbinding from UDC {}", self.udc))?;
+        let link = self.path.join(PROFILE).join(CAMERA_FUNC);
+        let removed = (|| -> Result<()> {
+            if link.symlink_metadata().is_ok() {
+                fs::remove_file(&link).with_context(|| format!("removing {}", link.display()))?;
+            }
+            let f = self.path.join("functions").join(CAMERA_FUNC);
+            remove_uvc(&f)?;
+            rmdir(&f)
+        })();
+        self.spec.functions.retain(|f| f.name() != CAMERA_FUNC);
+        self.camera = Some(Err(why.to_owned()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(&udc_file, &self.udc)
+            .with_context(|| format!("binding to UDC {} again", self.udc))?;
+        removed
+    }
+
     fn remove_digitizer(&mut self) -> Result<()> {
         let link = self.path.join(PROFILE).join(DIGITIZER_FUNC);
         if link.symlink_metadata().is_ok() {

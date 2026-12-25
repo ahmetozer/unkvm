@@ -1696,34 +1696,3 @@ fn replug_unbinds_and_binds_the_udc_and_waits_for_the_host() {
     assert_eq!(fs::read_to_string(&udc_file).unwrap(), "3f980000.usb");
     assert!(kbd.log.lock().unwrap().iter().all(|r| r == &vec![0u8; 8]));
 }
-
-#[test]
-fn replug_is_refused_while_the_gadget_serves_the_camera() {
-    let t = Tmp::new();
-    let (cfg, g, state) = bound_gadget(&t, true);
-    let udc_file = cfg.gadget_root.join("unkvm/UDC");
-    let mut hid = OtgHid::from_parts(
-        Box::new(Fake::default()),
-        Box::new(Fake::default()),
-        Box::new(Fake::default()),
-        None,
-        Some(state),
-        true,
-        Some(g),
-    );
-    hid.camera = Some(Ok(crate::camera::CameraConfig::default()
-        .null_sink()
-        .unwrap()));
-    let st = hid.stats();
-    assert_eq!(st.reset_levels, vec![ResetLevel::Reset]);
-    assert!(st.reset_note.as_deref() == Some(REPLUG_CAMERA));
-    let e = hid.reset(ResetLevel::Replug).err().unwrap();
-    assert_eq!(e, ResetError::Refused(REPLUG_CAMERA.into()));
-    // Untouched: still bound.
-    assert_eq!(fs::read_to_string(&udc_file).unwrap(), "3f980000.usb");
-    // The ordinary reset still works next to the camera.
-    assert!(block_on_reset(hid.reset(ResetLevel::Reset).unwrap()).is_ok());
-    if let Some(Ok(s)) = &hid.camera {
-        s.stop();
-    }
-}
