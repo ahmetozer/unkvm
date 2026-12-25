@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // SPDX-FileCopyrightText: 2026 Ahmet OZER
 
-// Input layer: keyboard, mouse, pen and touch on the remote screen.
+// Input layer: keyboard, mouse, pen and touch on the remote screen. Pen and touch drive the mouse,
+// or the target's digitizer (digitizer.ts) where the device has one and the user chose it.
 //
 // `attachInput` is called once by the main view. It wires DOM events to the pure modules in this
 // folder (geometry, mouse, gestures, keyboard, text, protocol) and returns a controller the toolbar and
@@ -9,12 +10,18 @@
 
 import { get, writable, type Readable } from 'svelte/store';
 import type { ControlClient } from '../control';
-import { Tuning, defaultTouchMode, type TouchMode } from './config';
-import { clampView, followPoint, identityView, normToClient, viewCss, zoomAt, type View } from './geometry';
+import { Tuning, defaultTouchMode, type TouchChoice, type TouchMode } from './config';
+import {
+  DigitizerSender, effectiveTouch, PenState, TouchState, type DigitizerCaps, type PenEventLike,
+} from './digitizer';
+import {
+  clampView, clientToNorm, followPoint, identityView, insidePicture, normToClient, viewCss, zoomAt, type View,
+} from './geometry';
 import { GestureRecognizer, type GestureSink } from './gestures';
 import { isModifierCode, KeyboardCore, type Sticky } from './keyboard';
 import { MouseModel, MouseSender, wheelTicks, wireButton, wireButtons } from './mouse';
 import { codeFromKey } from './text';
+import { normToWire } from './protocol';
 import type { Reporter } from '../report';
 import { request } from '../link';
 
@@ -26,7 +33,7 @@ export interface InputContext {
    * takes the zoom/pan transform. A <video>, or an adapter over the video and the MJPEG canvas.
    */
   video: PictureLike;
-  control: ControlClient;
+  control: Pick<ControlClient, 'state' | 'send'> & Partial<Pick<ControlClient, 'buffered'>>;
   /** Where to report touch tallies (cancelled gestures etc.) for the device log. */
   report?: Reporter;
 }
@@ -43,13 +50,19 @@ export interface InputController {
   /** Sticky state of Ctrl, Alt, Meta and Shift. */
   mods: Readable<Record<string, Sticky>>;
   /** The mode the user chose for touch. */
-  touchMode: Readable<TouchMode>;
-  setTouchMode(m: TouchMode): void;
+  touchMode: Readable<TouchChoice>;
+  setTouchMode(m: TouchChoice): void;
+  /** Send a pen as a pen where the device has a pen digitizer (on by default). */
+  penAsPen: Readable<boolean>;
+  setPenAsPen(on: boolean): void;
   /** Relative pointer: a click on the picture locks the browser's pointer (off by default). */
   pointerLock: Readable<boolean>;
   setPointerLock(on: boolean): void;
-  /** The mode in use: Direct needs an absolute-mouse backend, with a relative one touch always acts as Touchpad. */
-  effectiveMode: Readable<TouchMode>;
+  /**
+   * The mode in use: Touchscreen needs a touch digitizer; Direct needs an absolute-mouse backend,
+   * with a relative one touch acts as Touchpad.
+   */
+  effectiveMode: Readable<TouchChoice>;
   /** The system keyboard is open (hidden text field focused). */
   softKeyboard: Readable<boolean>;
   /** Pixels at the bottom of the window covered by the system keyboard. */
@@ -76,19 +89,20 @@ export interface InputController {
 
 const STORE_KEY = 'unkvm.touchMode';
 const LOCK_KEY = 'unkvm.pointerLock';
+const PEN_KEY = 'unkvm.pen';
 /** A touch tally is reported this long after the first touch in a window. */
 const TOUCH_REPORT_MS = 5000;
 
 // Storage can be missing or throw (blocked storage, some private modes): the touch mode then
 // just is not remembered.
-function loadMode(): TouchMode | null {
+function loadMode(): TouchChoice | null {
   try {
-    return localStorage.getItem(STORE_KEY) as TouchMode | null;
+    return localStorage.getItem(STORE_KEY) as TouchChoice | null;
   } catch {
     return null;
   }
 }
-function saveMode(m: TouchMode): void {
+function saveMode(m: TouchChoice): void {
   try {
     localStorage.setItem(STORE_KEY, m);
   } catch {
@@ -111,6 +125,21 @@ function saveLock(on: boolean): void {
   }
 }
 
+function loadPen(): boolean {
+  try {
+    return localStorage.getItem(PEN_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+function savePen(on: boolean): void {
+  try {
+    localStorage.setItem(PEN_KEY, on ? '1' : '0');
+  } catch {
+    /* not remembered */
+  }
+}
+
 export function attachInput(ctx: InputContext): InputController {
   const { surface, video, control, report } = ctx;
   const off: Array<() => void> = [];
@@ -124,10 +153,10 @@ export function attachInput(ctx: InputContext): InputController {
   // --- state ---
   const view = { v: identityView as View };
   const zoomed = writable(false);
-  const touchMode = writable<TouchMode>(
-    loadMode() ?? defaultTouchMode(Math.min(screen.width, screen.height)),
-  );
-  const effectiveMode = writable<TouchMode>(get(touchMode));
+  const fallbackMode = defaultTouchMode(Math.min(screen.width, screen.height));
+  const touchMode = writable<TouchChoice>(loadMode() ?? fallbackMode);
+  const effectiveMode = writable<TouchChoice>(effectiveTouch(get(touchMode), fallbackMode, null, true));
+  const penAsPen = writable(loadPen());
   const pointerLock = writable(loadLock());
   const softKeyboard = writable(false);
   const keyboardInset = writable(0);
@@ -188,6 +217,58 @@ export function attachInput(ctx: InputContext): InputController {
   };
   const rec = new GestureRecognizer(sink);
 
+  // --- digitizer (pen and touchscreen on the target) ---
+  let caps: DigitizerCaps | null = null;
+  const pen = new PenState();
+  const fingers = new TouchState();
+  const digi = new DigitizerSender({
+    send(m) {
+      sender.flush();
+      if (!paused) control.send(m);
+    },
+    backlogged: () => (control.buffered?.() ?? 0) > Tuning.DIGI_BACKLOG_BYTES,
+  });
+  const penIsPen = () => !!caps?.pen && get(penAsPen);
+  const mapPen = (e: PenEventLike) => {
+    const g = geo();
+    const p = { x: e.clientX, y: e.clientY };
+    return { n: clientToNorm(p, g.surface, g.video, g.view), inside: insidePicture(p, g.surface, g.video, g.view) };
+  };
+  const wirePoint = (e: PointerEvent): [number, number] => {
+    const g = geo();
+    const n = clientToNorm({ x: e.clientX, y: e.clientY }, g.surface, g.video, g.view);
+    return [normToWire(n.x), normToWire(n.y)];
+  };
+  /** Paused (a panel is open) nothing is tracked, so nothing is left to lift afterwards. */
+  function penEvents(events: PenEventLike[]): void {
+    if (!paused) digi.pen(pen.samples(events, mapPen));
+  }
+  function penLeave(): void {
+    digi.pen(pen.leave());
+  }
+  function liftDigitizer(): void {
+    penLeave();
+    digi.touch(fingers.liftAll());
+    digi.flush();
+  }
+  /** Follow a change of the chosen modes or of what the device has. */
+  function applyModes(): void {
+    const before = get(effectiveMode);
+    const now = effectiveTouch(get(touchMode), fallbackMode, caps, mouse.absolute);
+    if (now !== before && (now === 'touchscreen' || before === 'touchscreen')) {
+      rec.cancel();
+      digi.touch(fingers.liftAll());
+    }
+    effectiveMode.set(now);
+    if (!penIsPen()) penLeave();
+    else if (mouseHeld.size) {
+      // A pen pressed as a mouse just became a pen: its release would now go the other way.
+      for (const b of mouseHeld) if (held.delete(b)) sender.button(b, false);
+      mouseHeld.clear();
+      active.clear();
+    }
+  }
+
   // --- control socket state ---
   let keymapLoaded = false;
   async function loadKeymap(): Promise<void> {
@@ -215,17 +296,22 @@ export function attachInput(ctx: InputContext): InputController {
         if (!absolute && document.pointerLockElement === surface) document.exitPointerLock?.();
       }
       mouse.absolute = absolute;
-      effectiveMode.set(mouse.absolute ? get(touchMode) : 'touchpad');
+      const next = s.hid?.digitizer ?? null;
+      const capsChanged = next?.pen !== caps?.pen || next?.touch !== caps?.touch;
+      caps = next;
+      if (capsChanged || effectiveTouch(get(touchMode), fallbackMode, caps, absolute) !== get(effectiveMode)) applyModes();
       if (s.open && !keymapLoaded) void loadKeymap();
       if (!s.open) releaseLocal();
     }),
-    touchMode.subscribe((m) => {
-      effectiveMode.set(mouse.absolute ? m : 'touchpad');
-    }),
+    touchMode.subscribe(() => applyModes()),
+    penAsPen.subscribe(() => applyModes()),
   );
 
   // --- release everything ---
   function releaseLocal(): void {
+    pen.reset();
+    fingers.reset();
+    digi.reset();
     kb.releaseAll(false);
     sender.reset();
     rec.cancel();
@@ -233,6 +319,7 @@ export function attachInput(ctx: InputContext): InputController {
     mouseHeld.clear();
   }
   function releaseAll(): void {
+    liftDigitizer(); // before the release-all, so nothing waiting presses again after it
     kb.releaseAll(true);
     sender.reset();
     rec.cancel();
@@ -301,14 +388,22 @@ export function attachInput(ctx: InputContext): InputController {
       if (e.pointerType === 'touch') countTouch('captureFailed');
       else countPointer(e.pointerType, 'captureFailed');
     }
+    if (e.pointerType === 'pen' && penIsPen()) {
+      penEvents([e]);
+      return;
+    }
     if (e.pointerType === 'touch') {
       countTouch('down');
+      if (get(effectiveMode) === 'touchscreen') {
+        if (!paused) digi.touch(fingers.down(e.pointerId, ...wirePoint(e), caps?.contacts ?? 1));
+        return;
+      }
       if (!rec.has(e.pointerId) && rec.idleSince(e.timeStamp - Tuning.TOUCH_STALE_MS)) {
         // Fingers silent for long: their pointerup was lost; a held drag must not stay held.
         countTouch('lost');
         rec.cancel();
       }
-      rec.mode = get(effectiveMode);
+      rec.mode = get(effectiveMode) as TouchMode;
       rec.down(e.pointerId, e.clientX, e.clientY, e.timeStamp);
       return;
     }
@@ -320,7 +415,17 @@ export function attachInput(ctx: InputContext): InputController {
     syncButtons(e, true);
   });
   on(surface, 'pointermove', (e: PointerEvent) => {
+    if (e.pointerType === 'pen' && penIsPen()) {
+      // Every sample the browser merged into this event, so strokes stay smooth.
+      const all = e.getCoalescedEvents?.() ?? [];
+      penEvents(all.length ? all : [e]);
+      return;
+    }
     if (e.pointerType === 'touch') {
+      if (fingers.has(e.pointerId)) {
+        digi.touch(fingers.move(e.pointerId, ...wirePoint(e)));
+        return;
+      }
       rec.move(e.pointerId, e.clientX, e.clientY, e.timeStamp);
     } else {
       if (locked && !mouse.absolute) {
@@ -368,7 +473,20 @@ export function attachInput(ctx: InputContext): InputController {
     if (mouseHeld.size === 0 && down === false) active.delete(e.pointerId);
   }
   const pointerUp = (e: PointerEvent) => {
+    if (e.pointerType === 'pen' && penIsPen()) {
+      if (e.type === 'pointercancel') {
+        countPointer(e.pointerType, 'cancel');
+        penLeave();
+      } else penEvents([e]);
+      return;
+    }
     if (e.pointerType === 'touch') {
+      if (fingers.has(e.pointerId)) {
+        countTouch(e.type === 'pointercancel' ? 'cancel' : 'up');
+        // A cancel's coordinates are not to be trusted: lift where the finger was.
+        digi.touch(e.type === 'pointercancel' ? fingers.up(e.pointerId) : fingers.up(e.pointerId, ...wirePoint(e)));
+        return;
+      }
       if (e.type === 'pointercancel') {
         countTouch('cancel');
         rec.cancel();
@@ -401,7 +519,11 @@ export function attachInput(ctx: InputContext): InputController {
   // taken away): the event reaches the document instead. The surface's own events bubble here
   // after it handled them, when the pointer is already forgotten, so nothing is done twice.
   const strayUp = (e: PointerEvent) => {
-    if (e.pointerType === 'touch' ? !rec.has(e.pointerId) : !active.has(e.pointerId)) return;
+    if (e.pointerType === 'pen' && penIsPen()) {
+      if (pen.pressing) pointerUp(e); // still down: the surface never saw this end
+      return;
+    }
+    if (e.pointerType === 'touch' ? !rec.has(e.pointerId) && !fingers.has(e.pointerId) : !active.has(e.pointerId)) return;
     if (e.pointerType !== 'touch') countPointer(e.pointerType, 'offPicture');
     pointerUp(e);
   };
@@ -411,12 +533,20 @@ export function attachInput(ctx: InputContext): InputController {
   // release may never come to the picture, so release now. After a normal pointerup the
   // pointer is already forgotten. A touch keeps its target, its end still comes.
   on(surface, 'lostpointercapture', (e: PointerEvent) => {
+    if (e.pointerType === 'pen' && penIsPen()) {
+      if (pen.pressing) {
+        countPointer(e.pointerType, 'lostCapture');
+        penLeave();
+      }
+      return;
+    }
     if (e.pointerType === 'touch' || !active.has(e.pointerId)) return;
     countPointer(e.pointerType, 'lostCapture');
     dropPointer(e.pointerId);
   });
   on(surface, 'pointerleave', (e: PointerEvent) => {
-    if (e.pointerType !== 'touch') mouse.breakTrack();
+    if (e.pointerType === 'pen' && penIsPen()) penLeave();
+    else if (e.pointerType !== 'touch') mouse.breakTrack();
   });
   on(surface, 'wheel', (e: WheelEvent) => {
     e.preventDefault();
@@ -432,9 +562,10 @@ export function attachInput(ctx: InputContext): InputController {
     if (e.touches?.length !== 0 || lostTimer !== null) return;
     lostTimer = setTimeout(() => {
       lostTimer = null;
-      if (rec.size > 0) {
+      if (rec.size > 0 || fingers.size > 0) {
         countTouch('lost');
         rec.cancel();
+        digi.touch(fingers.liftAll());
       }
     }, Tuning.TOUCH_LOST_MS);
   };
@@ -540,6 +671,11 @@ export function attachInput(ctx: InputContext): InputController {
     setTouchMode(m) {
       saveMode(m);
       touchMode.set(m);
+    },
+    penAsPen: store(penAsPen),
+    setPenAsPen(on) {
+      savePen(on);
+      penAsPen.set(on);
     },
     effectiveMode: store(effectiveMode),
     pointerLock: store(pointerLock),

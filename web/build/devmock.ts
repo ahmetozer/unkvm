@@ -412,6 +412,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
 
   // input
+  if (is('GET', '/api/mock/digitizer')) return send(res, 200, digitizer);
   if (is('GET', '/api/hid/pointer')) return send(res, 200, pointer);
   if (is('PUT', '/api/hid/pointer')) {
     const p = await readJson(req);
@@ -637,6 +638,7 @@ const HID = {
   mouse_output: 'usb',
   connected: true,
   mouse_switchable: true,
+  digitizer: { pen: true, touch: true, contacts: 10 },
 };
 
 interface Client {
@@ -706,6 +708,33 @@ function inputStats(c: Client): Json {
   };
 }
 
+/** Pen and touch messages taken (docs/digitizer.md), shown by `GET /api/mock/digitizer`. */
+const digitizer = { pen_messages: 0, pen_samples: 0, touch_frames: 0, last_pen: null as Json | null, last_touch: null as Json[] | null };
+
+/** A type 8 or 9 message; false when it is malformed. */
+function onDigitizer(d: Buffer): boolean {
+  if (d[0] === 8) {
+    const n = (d.length - 1) / 9;
+    if (!Number.isInteger(n) || n < 1 || n > 32) return false;
+    digitizer.pen_messages++;
+    digitizer.pen_samples += n;
+    const at = d.length - 9;
+    digitizer.last_pen = {
+      flags: d[at], x: d.readInt16BE(at + 1), y: d.readInt16BE(at + 3), pressure: d.readUInt16BE(at + 5),
+      tilt_x: d.readInt8(at + 7), tilt_y: d.readInt8(at + 8),
+    };
+    return true;
+  }
+  const n = d[1];
+  if (d.length < 2 || n > 10 || d.length !== 2 + 6 * n) return false;
+  digitizer.touch_frames++;
+  digitizer.last_touch = Array.from({ length: n }, (_, i) => {
+    const at = 2 + 6 * i;
+    return { id: d[at], tip: d[at + 1] & 1, x: d.readInt16BE(at + 2), y: d.readInt16BE(at + 4) };
+  });
+  return true;
+}
+
 /** One binary input message from the page (lib/control.ts `Msg`). */
 function onInput(c: Client, d: Buffer): void {
   const i = c.input;
@@ -721,7 +750,9 @@ function onInput(c: Client, d: Buffer): void {
   } else if (t === 2) i.buttons++;
   else if (t === 3 || t === 4) i.moves++;
   else if (t === 5) i.wheel++;
-  else if (t !== 6) return;
+  else if (t === 8 || t === 9) {
+    if (!onDigitizer(d)) return;
+  } else if (t !== 6) return;
   i.lastInput = now();
   hidStats.events_sent++;
   hidStats.ok_replies++;
