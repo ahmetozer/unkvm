@@ -15,7 +15,7 @@
   import PasteDialog from './PasteDialog.svelte';
   import SettingsPanel from './SettingsPanel.svelte';
   import HidLights from './HidLights.svelte';
-  import KeepAwakeBadge from './KeepAwakeBadge.svelte';
+  import KeepAwakeButton from './KeepAwakeButton.svelte';
   import SoundButton from './SoundButton.svelte';
   import MicButton from './MicButton.svelte';
   import type { MicState, MicView } from '../lib/mic';
@@ -299,7 +299,7 @@
       {#if sound}<SoundButton view={sound.view} onToggle={() => session?.toggleSound()} onExplain={() => openSettings('sound')} />{/if}
       {#if mic && mic.status && mic.status.source !== 'off'}<MicButton view={mic.view} onToggle={() => session?.toggleMic()} onExplain={() => openSettings('sound')} />{/if}
       {#if camera && camera.status && camera.status.source !== 'off'}<CameraButton view={camera.view} onToggle={() => session?.toggleCamera()} onExplain={() => openSettings('camera')} />{/if}
-      <KeepAwakeBadge {control} onOpen={() => openSettings('input')} />
+      <KeepAwakeButton {control} />
       <HidLights {control} onOpen={() => openSettings('input')} />
       {#if input}<InputButtons {input} bind:keysOpen />{/if}
     {/snippet}

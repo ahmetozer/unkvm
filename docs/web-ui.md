@@ -157,8 +157,15 @@ keys. Paste reads the clipboard (or asks for text in a box) and posts it to `/ap
 
 ## Keyboard and mouse lights, Wake target, Reset HID
 
-While keep-awake moves the target's pointer, a small orbiting-dot button
-(`views/KeepAwakeBadge.svelte`) sits before the K and M lights; a tap opens Settings › Input.
+The toolbar has a keep-awake button (`views/KeepAwakeButton.svelte`, a cup) before the K and M
+lights. One press sets the next mode of Settings › Input › Keep awake, with the same `PUT
+/api/hid/keep_awake`: Off (gray, struck through), While streaming (blue), Always (orange: it also
+runs with no page open), then Off again (`nextMode`). The `keep_awake` control message keeps the
+button and the section in step in every open page, and like every run-time setting the mode stays
+in memory until Save. The label and tooltip say the mode, what it does now and what the next press
+sets (`buttonText`); the steam moves while the device circles the target's pointer. It is not
+shown until the device has said its keep-awake state. Below 480 px the toolbar's buttons are
+36 px wide (44 px high) so that all of them fit.
 
 `views/HidLights.svelte`, the first toolbar button (a tap opens the Settings panel at its Input section; the text below is `views/InputSection.svelte`): a "K" and an "M" each with a light, with
 PiKVM's (kvmd's) meanings (`lib/hidstatus.ts`): **red** (square) the HID microcontroller does

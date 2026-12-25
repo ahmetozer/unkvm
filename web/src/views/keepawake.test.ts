@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import KeepAwakeSection from './KeepAwakeSection.svelte';
-import KeepAwakeBadge from './KeepAwakeBadge.svelte';
+import KeepAwakeButton from './KeepAwakeButton.svelte';
 import type { KeepAwakeInfo } from '../lib/keepawake';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -45,12 +45,22 @@ describe('KeepAwakeSection', () => {
   });
 });
 
-describe('KeepAwakeBadge', () => {
-  it('appears only while the pointer circles', () => {
-    expect(html(KeepAwakeBadge, { control: ctl(ka('always')), onOpen() {} })).not.toContain('keep-awake-badge');
-    expect(html(KeepAwakeBadge, { control: ctl(null), onOpen() {} })).not.toContain('keep-awake-badge');
-    const h = html(KeepAwakeBadge, { control: ctl(ka('always', { active: true, by: 'helper' })), onOpen() {} });
-    expect(h).toContain('keep-awake-badge');
-    expect(h).toContain('by the USB helper');
+describe('KeepAwakeButton', () => {
+  it('shows the mode by class, says it in words with the next press, and nothing while unknown', () => {
+    expect(html(KeepAwakeButton, { control: ctl(null) })).not.toContain('keep-awake-button');
+    const off = html(KeepAwakeButton, { control: ctl(ka('off')) });
+    expect(off).toContain('data-mode="off"');
+    expect(off).toContain('Keep awake is off: the target may sleep. Press for While streaming.');
+    const on = html(KeepAwakeButton, { control: ctl(ka('on_stream', { streaming: true })) });
+    expect(on).toContain('data-mode="on_stream"');
+    expect(on).toContain('Press for Always.');
+    expect(on).not.toContain('moving');
+    const h = html(KeepAwakeButton, { control: ctl(ka('always', { active: true, by: 'helper' })) });
+    expect(h).toContain('data-mode="always"');
+    expect(h).toContain('moving');
+    expect(h).toContain('Moving now by the USB helper');
+    expect(h).toContain('Press for Off.');
+    // The label and the tooltip are the same sentence.
+    expect((h.match(/Press for Off\./g) ?? []).length).toBe(2);
   });
 });

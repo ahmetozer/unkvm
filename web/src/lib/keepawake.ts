@@ -41,6 +41,27 @@ export const MODES: { id: KeepAwakeMode; name: string; sub: string }[] = [
   { id: 'always', name: 'Always', sub: 'also with no browser' },
 ];
 
+/** The toolbar button's cycle: Off, While streaming, Always, Off. */
+export function nextMode(m: KeepAwakeMode): KeepAwakeMode {
+  return m === 'off' ? 'on_stream' : m === 'on_stream' ? 'always' : 'off';
+}
+
+const NAME: Record<KeepAwakeMode, string> = { off: 'Off', on_stream: 'While streaming', always: 'Always' };
+
+/** The toolbar button in words: the mode, what it does now, and what the next press sets. */
+export function buttonText(k: KeepAwakeInfo): string {
+  const st = k.status;
+  const by = st.by === 'helper' ? ' by the USB helper' : '';
+  const what =
+    k.mode === 'off'
+      ? 'Keep awake is off: the target may sleep.'
+      : k.mode === 'on_stream'
+        ? "Keep awake while streaming: the target's pointer moves a little while a page shows the picture."
+        : "Keep awake always: the target's pointer moves a little, also with no page open.";
+  const now = k.mode === 'off' ? '' : !st.supported ? ` ${st.note ?? 'Not available now.'}` : st.active ? ` Moving now${by}; any input stops it.` : '';
+  return `${what}${now} Press for ${NAME[nextMode(k.mode)]}.`;
+}
+
 /** Why settings would be refused, or null. Same rule as the server. */
 export function settingsProblem(s: Partial<KeepAwakeSettings>): string | null {
   const int = (v: number | undefined) => v === undefined || Number.isInteger(v);

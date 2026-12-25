@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Ahmet OZER
 
 import { describe, expect, it } from 'vitest';
-import { indicatorShown, putKeepAwake, shownInfo, settingsProblem, statusNews, statusText, type KeepAwakeInfo } from './keepawake';
+import { buttonText, indicatorShown, nextMode, putKeepAwake, shownInfo, settingsProblem, statusNews, statusText, type KeepAwakeInfo } from './keepawake';
 import { ControlClient } from './control';
 
 const info = (over: Partial<KeepAwakeInfo> = {}, st: Partial<KeepAwakeInfo['status']> = {}): KeepAwakeInfo => ({
@@ -22,6 +22,11 @@ describe('keep-awake', () => {
     expect(statusText(info({ mode: 'on_stream' }, { streaming: true }))).toContain('Starts after');
     const old = 'The USB helper runs unkvm 0.1.0, which does not support keep-awake; update unkvm on the helper';
     expect(statusText(info({}, { supported: false, by: 'helper', note: old }))).toBe(old);
+    // The toolbar button's cycle and words.
+    expect([nextMode('off'), nextMode('on_stream'), nextMode('always')]).toEqual(['on_stream', 'always', 'off']);
+    expect(buttonText(info({ mode: 'off' }))).toBe('Keep awake is off: the target may sleep. Press for While streaming.');
+    expect(buttonText(info({ mode: 'always' }, { active: true }))).toContain('Moving now; any input stops it. Press for Off.');
+    expect(buttonText(info({ mode: 'on_stream' }, { supported: false, note: old }))).toContain(`${old} Press for Always.`);
     // Shown only when it says more than the mode buttons and the idle field do.
     expect(statusNews(null)).toBe(true);
     expect(statusNews(info({ mode: 'off' }))).toBe(false);
