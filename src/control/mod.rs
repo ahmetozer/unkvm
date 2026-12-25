@@ -30,7 +30,7 @@ pub mod codec;
 mod dispatch;
 pub mod keep_awake;
 pub(crate) mod paste;
-mod pointer;
+pub mod pointer;
 pub mod wake;
 
 #[cfg(test)]
@@ -669,9 +669,11 @@ pub async fn serve(ctrl: Control, session: Session, mut sock: impl Transport, pe
     );
     // Release whatever this client still holds; when it was the last one, clear.
     for ev in held.release_events() {
+        inner.keep_awake.released(&ev);
         disp.push_now(ev);
     }
     if inner.clients.borrow().saturating_sub(1) == 0 {
+        inner.keep_awake.released(&HidEvent::Clear);
         disp.push_now(HidEvent::Clear);
     }
     disp.close();
@@ -834,6 +836,12 @@ impl Control {
             HidEvent::Wheel { dy } => h.wheel(dy),
             HidEvent::Clear => h.clear(),
         }
+    }
+
+    /// The "wake target" action (`POST /api/hid/wake`): a Shift tap and a nudge of the pointer
+    /// that returns. The same answer as the route's.
+    pub async fn wake(&self) -> (axum::http::StatusCode, serde_json::Value) {
+        wake::run(&self.0, Instant::now()).await
     }
 
     /// Whether the pointer is absolute now (the page's choice, `[hid] pointer`, and what the

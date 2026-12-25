@@ -236,6 +236,25 @@ pub fn find_bars_jpeg(jpeg: &[u8]) -> Bars {
     }
 }
 
+/// A pixel brighter than this is not black (limited-range black is 16, a dark app's about 5).
+const LIT_LUMA: u8 = 40;
+/// This share of such pixels is a picture: a sleeping screen has none but noise.
+const LIT_SHARE: f64 = 0.005;
+
+/// Whether the JPEG shows anything but black.
+pub fn lit_jpeg(jpeg: &[u8]) -> bool {
+    let mut out = Vec::new();
+    match crate::video::jpeg::MjpegDecoder::new().decode_i420(jpeg, &mut out) {
+        Ok(d) => lit(&out[..d.width as usize * d.height as usize]),
+        Err(_) => false,
+    }
+}
+
+fn lit(luma: &[u8]) -> bool {
+    let n = luma.iter().filter(|&&y| y > LIT_LUMA).count();
+    n > 0 && n as f64 >= LIT_SHARE * luma.len() as f64
+}
+
 /// A bar found wider than the previous one by at most this share of the frame is dark content
 /// next to the bar, not a new bar: the previous (narrower) one stays. More is a new source shape
 /// (a tablet turned to portrait).

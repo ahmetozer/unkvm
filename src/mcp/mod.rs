@@ -381,6 +381,7 @@ async fn post_mcp(
                         hub: &m.0.hub,
                         session: &sid,
                         deps: &m.0.deps,
+                        view: auth.scopes().is_some_and(|s| s.has(Scope::View)),
                         ui_url: m.ui_url(&headers),
                     };
                     let o = tools::call(&ctx, tool, &args).await;

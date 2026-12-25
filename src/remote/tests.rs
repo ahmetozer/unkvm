@@ -320,6 +320,7 @@ async fn server_opts(
         crate::mcp::tools::Deps {
             ctrl: ctrl.clone(),
             pipeline: None,
+            video: None,
             media: crate::media::routes(None),
         },
         "https",

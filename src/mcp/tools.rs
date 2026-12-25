@@ -3,13 +3,17 @@
 
 //! The MCP tools: what each needs, its input schema, and what it does. They call the same code
 //! as the web UI's routes: the video pipeline for a screenshot, the control service for keys and
-//! the pointer, and the `/api/media` routes (which forward to the USB helper when the drive is
-//! its) run in-process, without HTTP.
+//! the pointer, the `/api/media` routes (which forward to the USB helper when the drive is
+//! its) run in-process, without HTTP, and the settings are changed by the same functions as the
+//! web page's Settings (never the login, the network, remote access, the link or MCP itself).
 
 use super::config::{Scope, Scopes};
 use super::hub::{Hub, LoginState};
 use super::pointer;
+use crate::control::{keep_awake, pointer as pointer_api};
 use crate::hid::{HidEvent, Key, MouseButton};
+use crate::video::jpeg_tap::JpegFrame;
+use crate::web::video as video_api;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use serde_json::{json, Value};
@@ -20,6 +24,11 @@ const GRAB_WITHIN: Duration = Duration::from_secs(8);
 /// `unkvm_login` called again with a code pending waits this long for the decision.
 const LOGIN_WAIT: Duration = Duration::from_secs(60);
 const KEY_HOLD: Duration = Duration::from_millis(60);
+/// `wake_target`: how long it waits for a picture, seconds.
+const WAKE_WAIT_DEFAULT: u64 = 5;
+const WAKE_WAIT_MAX: u64 = 30;
+/// Time between two looks at the screen while waiting.
+const WAKE_POLL: Duration = Duration::from_millis(250);
 /// Longest text for `type_text`, characters.
 pub const MAX_TEXT: usize = 16 * 1024;
 
@@ -30,6 +39,8 @@ pub struct Deps {
     pub pipeline: Option<crate::video::Pipeline>,
     /// The `/api/media` routes, local or forwarded to the helper (as the web UI uses them).
     pub media: axum::Router,
+    /// What `/api/video/settings` works on; `None`: no video settings.
+    pub video: Option<crate::web::AppState>,
 }
 
 pub struct Tool {
@@ -242,6 +253,105 @@ pub const TOOLS: &[Tool] = &[
         read_only: false,
     },
     Tool {
+        name: "wake_target",
+        scope: Some(Scope::Control),
+        title: "Wake the target's screen",
+        description: "Wake a sleeping target: a Shift tap (types nothing) and a tiny pointer \
+            nudge that returns (no click), then wait until the screen shows a picture that is \
+            not black. Answers whether it woke, with a screenshot when the session may view.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "wait_secs": {
+                        "type": "integer", "minimum": 0, "maximum": WAKE_WAIT_MAX,
+                        "default": WAKE_WAIT_DEFAULT,
+                        "description": "Longest wait for the picture, seconds."
+                    }
+                }
+            })
+        },
+        read_only: false,
+    },
+    Tool {
+        name: "settings_get",
+        scope: Some(Scope::Control),
+        title: "Read the KVM's settings",
+        description: "The settings the web page changes at run time, with what may be chosen: \
+            video (bitrate, frame limit, capture mode = resolution and fps, encoder, MJPEG \
+            decoder, presets), pointer (absolute or relative, captured area) and keep_awake.",
+        schema: no_args,
+        read_only: true,
+    },
+    Tool {
+        name: "settings_set",
+        scope: Some(Scope::Control),
+        title: "Change the KVM's settings",
+        description: "Change settings as the web page does: give only what should change. They \
+            are saved on the device and stay after this session. capture must be one of \
+            settings_get's video.capture.modes. pointer.mode relative refuses x, y in the \
+            mouse tools. keep_awake.mode always stops the target sleeping: after idle_secs \
+            without input the pointer circles and returns, with no click or key.",
+        schema: || {
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "video": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 20000 },
+                            "fps_limit": { "type": "integer", "minimum": 0, "maximum": 120,
+                                           "description": "0: no limit." },
+                            "gop": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                            "auto": { "type": "boolean", "description": "Auto bitrate." },
+                            "preset": { "type": "string" },
+                            "capture": {
+                                "type": "object",
+                                "properties": {
+                                    "width": { "type": "integer" },
+                                    "height": { "type": "integer" },
+                                    "fps": { "type": "integer" }
+                                },
+                                "required": ["width", "height", "fps"]
+                            },
+                            "jpeg_decoder": { "type": "string",
+                                              "enum": ["auto", "software", "hardware"] },
+                            "encoder": { "type": "string",
+                                         "enum": ["auto", "hardware", "software"] }
+                        }
+                    },
+                    "pointer": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "mode": { "type": "string",
+                                      "enum": ["default", "absolute", "relative"] },
+                            "area": {
+                                "type": "array", "minItems": 4, "maxItems": 4,
+                                "items": { "type": "number" },
+                                "description": "[x, y, width, height] in percent."
+                            }
+                        }
+                    },
+                    "keep_awake": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "mode": { "type": "string", "enum": ["off", "on_stream", "always"] },
+                            "idle_secs": { "type": "integer", "minimum": 1, "maximum": 86400 },
+                            "radius": { "type": "integer", "minimum": 1, "maximum": 50 },
+                            "period_ms": { "type": "integer", "minimum": 200, "maximum": 60000 },
+                            "interval_ms": { "type": "integer", "minimum": 20, "maximum": 1000 }
+                        }
+                    }
+                }
+            })
+        },
+        read_only: false,
+    },
+    Tool {
         name: "media_list",
         scope: Some(Scope::Media),
         title: "List virtual media images",
@@ -351,6 +461,8 @@ pub struct Ctx<'a> {
     pub deps: &'a Deps,
     /// The web UI's address as this client reaches the device (for `unkvm_login`).
     pub ui_url: String,
+    /// The session may see the screen.
+    pub view: bool,
 }
 
 pub async fn call(ctx: &Ctx<'_>, tool: &Tool, args: &Value) -> Outcome {
@@ -364,6 +476,9 @@ pub async fn call(ctx: &Ctx<'_>, tool: &Tool, args: &Value) -> Outcome {
         "mouse_click" => mouse_click(ctx, args).await,
         "mouse_scroll" => mouse_scroll(ctx, args).await,
         "mouse_drag" => mouse_drag(ctx, args).await,
+        "wake_target" => wake_target(ctx, args).await,
+        "settings_get" => settings_get(ctx).await,
+        "settings_set" => settings_set(ctx, args).await,
         "media_list" => media_list(ctx).await,
         "media_insert" => media_insert(ctx, args).await,
         "media_eject" => media_eject(ctx).await,
@@ -467,6 +582,11 @@ async fn screenshot(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
         .grab(GRAB_WITHIN)
         .await
         .map_err(|e| format!("no screenshot: {e:#}"))?;
+    Ok(picture(ctx, &f, full).await)
+}
+
+/// A frame as the answer's content; it becomes the session's latest screenshot.
+async fn picture(ctx: &Ctx<'_>, f: &JpegFrame, full: bool) -> Outcome {
     let screen = if full {
         pointer::Screen::full(f.width, f.height)
     } else {
@@ -491,7 +611,7 @@ async fn screenshot(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
         .ok()
         .and_then(|s| s.as_str().map(str::to_owned))
         .unwrap_or_default();
-    Ok(Outcome {
+    Outcome {
         content: vec![
             json!({
                 "type": "image",
@@ -519,7 +639,188 @@ async fn screenshot(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
                 String::new()
             }
         ),
+    }
+}
+
+async fn wake_target(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
+    let wait = match &args["wait_secs"] {
+        Value::Null => WAKE_WAIT_DEFAULT,
+        v => v
+            .as_u64()
+            .filter(|&s| s <= WAKE_WAIT_MAX)
+            .ok_or_else(|| format!("wait_secs must be 0 to {WAKE_WAIT_MAX}"))?,
+    };
+    let p = ctx.deps.pipeline.as_ref();
+    // Keep the capture running between the looks.
+    // The source's JPEGs when it has them (nothing is encoded for those).
+    let _running = p.map(|p| match p.subscribe_jpeg() {
+        Ok(j) => (Some(j), None),
+        Err(_) => (None, p.subscribe().ok()),
+    });
+    let before = match p {
+        Some(p) => look(p, Duration::from_secs(2)).await,
+        None => None,
+    };
+    let was_lit = before.as_ref().is_some_and(|(_, lit)| *lit);
+    let sent_us = crate::video::now_us();
+    let (_, w) = ctx.deps.ctrl.wake().await;
+    let code = w["code"].as_str().unwrap_or("");
+    if code == "hid_offline" {
+        return Err(w["error"].as_str().unwrap_or(code).to_owned());
+    }
+    let input = match code {
+        "rate_limited" => "Nothing sent: the target was woken moments ago.".to_owned(),
+        _ => format!(
+            "Sent a Shift tap and a pointer nudge ({}).",
+            w["message"].as_str().unwrap_or(code)
+        ),
+    };
+    let mut last = None;
+    if let Some(p) = p {
+        let end = tokio::time::Instant::now() + Duration::from_secs(wait);
+        loop {
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            if !was_lit {
+                tokio::time::sleep(WAKE_POLL.min(left)).await;
+            }
+            let within = left.clamp(Duration::from_millis(500), Duration::from_secs(2));
+            if let Some((f, lit)) = look(p, within).await {
+                // A frame from before the input says nothing about it.
+                let fresh = f.captured_us >= sent_us;
+                last = Some((f, lit && (fresh || was_lit)));
+            }
+            if was_lit
+                || last.as_ref().is_some_and(|(_, lit)| *lit)
+                || tokio::time::Instant::now() >= end
+            {
+                break;
+            }
+        }
+    }
+    let lit = last.as_ref().is_some_and(|(_, lit)| *lit);
+    let (woke, what) = match (p, was_lit, lit) {
+        (None, ..) => ("unknown", "this KVM has no video to look at.".to_owned()),
+        (_, true, _) => (
+            "already_on",
+            "the screen already showed a picture before the input.".to_owned(),
+        ),
+        (_, false, true) => ("yes", "the screen shows a picture now.".to_owned()),
+        _ if last.is_some() => ("no", format!("the screen is still black after {wait} s.")),
+        _ => (
+            "no",
+            format!("no picture from the video source within {wait} s."),
+        ),
+    };
+    let summary = format!("woke: {woke} - {what} {input}");
+    let text = json!({ "type": "text", "text": summary });
+    let mut content = vec![text];
+    if let Some((f, _)) = last.filter(|_| ctx.view) {
+        content.extend(picture(ctx, &f, false).await.content);
+    }
+    Ok(Outcome {
+        content,
+        is_error: false,
+        detail: format!("woke: {woke}"),
     })
+}
+
+/// The screen now, and whether it shows anything but black.
+async fn look(p: &crate::video::Pipeline, within: Duration) -> Option<(JpegFrame, bool)> {
+    let f = p.grab(within).await.ok()?;
+    let jpeg = f.data.clone();
+    let lit = tokio::task::spawn_blocking(move || pointer::lit_jpeg(&jpeg))
+        .await
+        .unwrap_or(false);
+    Some((f, lit))
+}
+
+async fn settings_get(ctx: &Ctx<'_>) -> Result<Outcome, String> {
+    let video = match &ctx.deps.video {
+        Some(st) => video_api::settings_value(st).await,
+        None => Value::Null,
+    };
+    let c = &ctx.deps.ctrl;
+    let v = json!({
+        "video": video,
+        "pointer": c.pointer_info(),
+        "keep_awake": c.keep_awake_info(),
+    });
+    Ok(Outcome::text(
+        serde_json::to_string_pretty(&v).unwrap_or_default(),
+        "",
+    ))
+}
+
+async fn settings_set(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, String> {
+    let o = args.as_object().ok_or("settings must be an object")?;
+    if let Some(k) = o
+        .keys()
+        .find(|k| !matches!(k.as_str(), "video" | "pointer" | "keep_awake"))
+    {
+        return Err(format!("unknown setting group {k:?}"));
+    }
+    if o.is_empty() {
+        return Err("give video, pointer or keep_awake".into());
+    }
+    // Every group is read before any is applied.
+    let pointer = o
+        .get("pointer")
+        .map(|v| serde_json::from_value::<pointer_api::Patch>(v.clone()))
+        .transpose()
+        .map_err(|e| format!("pointer: {e}"))?;
+    let awake = o
+        .get("keep_awake")
+        .map(|v| serde_json::from_value::<keep_awake::Patch>(v.clone()))
+        .transpose()
+        .map_err(|e| format!("keep_awake: {e}"))?;
+    let c = &ctx.deps.ctrl;
+    let mut done = serde_json::Map::new();
+    let applied = |done: &serde_json::Map<String, Value>| {
+        if done.is_empty() {
+            String::new()
+        } else {
+            let names = done.keys().cloned().collect::<Vec<_>>().join(", ");
+            format!(" (already applied: {names})")
+        }
+    };
+    if let Some(v) = o.get("video") {
+        let st = ctx
+            .deps
+            .video
+            .clone()
+            .ok_or("this KVM has no video settings")?;
+        let r = video_api::update_settings(st, v.to_string()).await;
+        let status = r.status();
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20)
+            .await
+            .unwrap_or_default();
+        let b: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(match b["error"].as_str() {
+                Some(e) => format!("video: {e}"),
+                None => format!("video settings answered {status}"),
+            });
+        }
+        done.insert("video".into(), b);
+    }
+    if let Some(p) = pointer {
+        let v = c
+            .set_pointer(p)
+            .await
+            .map_err(|e| format!("pointer: {e}{}", applied(&done)))?;
+        done.insert("pointer".into(), v);
+    }
+    if let Some(p) = awake {
+        let v = c
+            .set_keep_awake(p)
+            .await
+            .map_err(|e| format!("keep_awake: {e}{}", applied(&done)))?;
+        done.insert("keep_awake".into(), v);
+    }
+    Ok(Outcome::text(
+        serde_json::to_string_pretty(&done).unwrap_or_default(),
+        args.to_string(),
+    ))
 }
 
 async fn media_call(
@@ -595,6 +896,7 @@ async fn status(ctx: &Ctx<'_>) -> Result<Outcome, String> {
             "leds": hid.leds,
         },
         "usb_helper": c.helper_status(),
+        "keep_awake": c.keep_awake_info(),
         "web_viewers": c.clients(),
         "media": media_status(ctx).await,
     });
@@ -740,7 +1042,7 @@ fn need_absolute(ctx: &Ctx<'_>) -> Result<(), String> {
     }
     Err(
         "the pointer is relative now (mouse mode); moving to a position needs the absolute \
-         pointer ([hid] pointer, or the backend's mouse mode)"
+         pointer: call settings_set with {\"pointer\": {\"mode\": \"absolute\"}}"
             .into(),
     )
 }

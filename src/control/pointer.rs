@@ -69,12 +69,13 @@ pub(super) async fn get_pointer(State(ctrl): State<Control>) -> Json<Value> {
     Json(describe(&ctrl.0))
 }
 
-#[derive(Deserialize)]
+/// The settings to change; the others stay.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Patch {
-    mode: Option<PointerMode>,
+pub struct Patch {
+    pub mode: Option<PointerMode>,
     /// `[x, y, width, height]` in percent of the target's absolute range.
-    area: Option<[f64; 4]>,
+    pub area: Option<[f64; 4]>,
 }
 
 fn bad(msg: &str) -> Response {
@@ -88,12 +89,31 @@ pub(super) async fn put_pointer(
     let Ok(Json(patch)) = body else {
         return bad("expected {\"mode\": \"default\" | \"absolute\" | \"relative\", \"area\": [x, y, w, h]}");
     };
-    let inner = &*ctrl.0;
+    match ctrl.set_pointer(patch).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+impl Control {
+    /// The pointer settings and what they give now, as `GET /api/hid/pointer` answers.
+    pub fn pointer_info(&self) -> Value {
+        describe(&self.0)
+    }
+
+    /// `PUT /api/hid/pointer` (and the MCP tool): apply, tell every viewer and save. The answer
+    /// has `saved`.
+    pub async fn set_pointer(&self, patch: Patch) -> Result<Value, String> {
+        apply(&self.0, patch).await
+    }
+}
+
+async fn apply(inner: &Inner, patch: Patch) -> Result<Value, String> {
     let area = match patch.area.map(Area::from_percent) {
         None => None,
         Some(Some(a)) => Some(a),
         Some(None) => {
-            return bad("area must be [x, y, width, height] in percent: 0 to 100, at least 1 a side, x + width and y + height at most 100")
+            return Err("area must be [x, y, width, height] in percent: 0 to 100, at least 1 a side, x + width and y + height at most 100".into())
         }
     };
     let store = &inner.pointer_store;
@@ -148,5 +168,5 @@ pub(super) async fn put_pointer(
             r["save_error"] = json!(why);
         }
     }
-    Json(r).into_response()
+    Ok(r)
 }

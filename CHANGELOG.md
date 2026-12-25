@@ -31,6 +31,9 @@ First public version.
   around it (an iPad mirrored over HDMI) and clicking with a hand's timing; access by a
   persistent token (`unkvm mcp-token add`) or a one-time pairing code approved in the web UI,
   also through remote access; connected clients, a disconnect and the recent tool calls in the web UI.
+- MCP tools `wake_target` (wake the screen and wait for a picture), `settings_get` and
+  `settings_set` (video, pointer and keep-awake settings); keep-awake does not start while a
+  mouse button is held.
 - `[hid.otg] relative_buttons`: the absolute pointer's buttons and wheel go out on the relative
   pointer, for iPadOS, which moves its pointer from an absolute pointer but ignores its buttons.
 - Remote dial-in without a VPN or relay, with optional UPnP, NAT-PMP, PCP and STUN assistance.

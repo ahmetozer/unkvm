@@ -34,14 +34,15 @@ pub(super) async fn get_keep_awake(State(ctrl): State<Control>) -> Json<Value> {
     Json(serde_json::to_value(info(&ctrl.0)).expect("serializes"))
 }
 
-#[derive(Deserialize)]
+/// The settings to change; the others stay.
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Patch {
-    mode: Option<Mode>,
-    idle_secs: Option<u32>,
-    radius: Option<u16>,
-    period_ms: Option<u32>,
-    interval_ms: Option<u32>,
+pub struct Patch {
+    pub mode: Option<Mode>,
+    pub idle_secs: Option<u32>,
+    pub radius: Option<u16>,
+    pub period_ms: Option<u32>,
+    pub interval_ms: Option<u32>,
 }
 
 fn bad(msg: &str) -> Response {
@@ -55,7 +56,25 @@ pub(super) async fn put_keep_awake(
     let Ok(Json(p)) = body else {
         return bad("expected {\"mode\": \"off\" | \"on_stream\" | \"always\", \"idle_secs\", \"radius\", \"period_ms\", \"interval_ms\"}");
     };
-    let inner = &*ctrl.0;
+    match ctrl.set_keep_awake(p).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad(&e),
+    }
+}
+
+impl Control {
+    /// Keep-awake's settings and what it does now, as `GET /api/hid/keep_awake` answers.
+    pub fn keep_awake_info(&self) -> KeepAwakeInfo {
+        info(&self.0)
+    }
+
+    /// `PUT /api/hid/keep_awake` (and the MCP tool): apply and save. The answer has `saved`.
+    pub async fn set_keep_awake(&self, p: Patch) -> Result<Value, String> {
+        apply(&self.0, p).await
+    }
+}
+
+async fn apply(inner: &Inner, p: Patch) -> Result<Value, String> {
     let store = &inner.keep_awake_store;
     let _one = store.put.lock().await;
     let mut new = inner.keep_awake.settings();
@@ -64,9 +83,7 @@ pub(super) async fn put_keep_awake(
     new.radius = p.radius.unwrap_or(new.radius);
     new.period_ms = p.period_ms.unwrap_or(new.period_ms);
     new.interval_ms = p.interval_ms.unwrap_or(new.interval_ms);
-    if let Err(e) = new.check() {
-        return bad(&e);
-    }
+    new.check()?;
     inner.keep_awake.set_settings(new);
     tracing::info!(
         "hid: keep-awake {}, after {} s idle, radius {} px, {} ms a circle, a move every {} ms",
@@ -111,7 +128,7 @@ pub(super) async fn put_keep_awake(
             r["save_error"] = json!(why);
         }
     }
-    Json(r).into_response()
+    Ok(r)
 }
 
 /// How the pointer is driven now, for the engine: the pointer mode in use, the absolute units

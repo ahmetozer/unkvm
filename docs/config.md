@@ -24,7 +24,7 @@ keys are ignored.
 
 Keep-awake: after `idle_secs` without user input the pointer draws a tiny circle so the target
 never goes to sleep. Set at run time in Settings › Input › Keep awake (`PUT /api/hid/keep_awake`,
-saved here unless the disk is read-only). A bad value refuses the start.
+saved here unless the disk is read-only) or with the MCP tool `settings_set` ([mcp.md](mcp.md)). A bad value refuses the start.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -37,7 +37,7 @@ saved here unless the disk is read-only). A bad value refuses the start.
 Off by default: a moving pointer is a change on the target nobody asked for. It runs on the
 device whose USB is the pointer: this one, or the USB helper when `[functions] pointer` is the
 helper (the primary sends it the settings over the link, docs/link.md; a helper ignores its own
-`[hid.keep_awake]`). Input stops it at once and the pointer goes back to where the user left it:
+`[hid.keep_awake]`). Input stops it at once (and it does not start while a mouse button is held) and the pointer goes back to where the user left it:
 absolute pointer, a circle through that position (on the side towards the screen's middle);
 relative pointer, deltas that sum to zero each circle, the started circle undone. With an
 absolute position not known yet (nobody moved the pointer since the start) a backend with both

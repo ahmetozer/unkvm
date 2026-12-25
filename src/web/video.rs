@@ -178,11 +178,21 @@ async fn get_settings(State(st): State<AppState>, _: crate::auth::Session) -> Re
     reply(&st, current(&st)).await
 }
 
+/// What `GET /api/video/settings` answers (also for the MCP tools).
+pub(crate) async fn settings_value(st: &AppState) -> Value {
+    reply_json(st, current(st)).await
+}
+
 async fn put_settings(
     State(st): State<AppState>,
     _: crate::auth::Session,
     body: String,
 ) -> Response {
+    update_settings(st, body).await
+}
+
+/// `PUT /api/video/settings` after the login check; the MCP tools have their own.
+pub(crate) async fn update_settings(st: AppState, body: String) -> Response {
     let patch: SettingsPatch = match serde_json::from_str(&body) {
         Ok(p) => p,
         Err(e) => return error(StatusCode::BAD_REQUEST, format!("bad JSON: {e}")),

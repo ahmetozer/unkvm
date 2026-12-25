@@ -7,7 +7,7 @@ use super::config::{McpConfig, Scope, Scopes, TokenEntry};
 use super::hub::{self, DecideError, Hub, LoginState};
 use super::pointer::{self, Screen};
 use super::*;
-use crate::hid::{HidEvent, Key, MockHid, MouseButton};
+use crate::hid::{HidBackend, HidEvent, Key, MockHid, MouseButton};
 use axum::extract::connect_info::MockConnectInfo;
 use axum::http::Request;
 use http_body_util::BodyExt;
@@ -64,6 +64,7 @@ fn setup(tokens: Vec<TokenEntry>) -> T {
         ctrl: ctrl.clone(),
         pipeline: None,
         media: crate::media::routes(None),
+        video: None,
     };
     let (c, time) = clock();
     let hub = Hub::with_clock(
@@ -862,6 +863,138 @@ async fn keyboard_and_mouse_tools_reach_the_hid() {
     assert_eq!(log[1].tool, "mouse_drag");
     assert!(log.iter().all(|e| !e.detail.contains("Hi")));
     let _ = &t.ctrl;
+}
+
+/// A screen that is black until something reaches the HID.
+struct Sleeper {
+    hid: Arc<MockHid>,
+    wakes: bool,
+}
+
+impl crate::video::VideoSource for Sleeper {
+    fn next_frame(&mut self) -> anyhow::Result<crate::video::SourceEvent> {
+        std::thread::sleep(Duration::from_millis(20));
+        let y = if self.wakes && !self.hid.events().is_empty() {
+            180
+        } else {
+            16
+        };
+        let mut data = vec![128u8; 64 * 64 * 3 / 2];
+        data[..64 * 64].fill(y);
+        Ok(crate::video::SourceEvent::Frame(crate::video::RawFrame {
+            format: crate::video::PixelFormat::I420,
+            width: 64,
+            height: 64,
+            captured_us: crate::video::now_us(),
+            data: data.into(),
+        }))
+    }
+}
+
+struct NoEncoder;
+
+impl crate::video::Encoder for NoEncoder {
+    fn encode(
+        &mut self,
+        _: &crate::video::RawFrame,
+    ) -> anyhow::Result<Option<crate::video::EncodedFrame>> {
+        Ok(None)
+    }
+    fn set_bitrate_kbps(&mut self, _: u32) {}
+    fn set_gop(&mut self, _: u32) {}
+    fn force_keyframe(&mut self) {}
+}
+
+async fn wake(wakes: bool, lit_before: bool, scopes: &[Scope]) -> (T, Res) {
+    let mut t = setup(vec![entry("wake", TOKEN, scopes)]);
+    if lit_before {
+        t.hid.key(Key::from_web_name("ShiftLeft").unwrap(), true);
+    }
+    let mut deps = t.mcp.0.deps.clone();
+    deps.pipeline = Some(crate::video::Pipeline::new(
+        Box::new(Sleeper {
+            hid: t.hid.clone(),
+            wakes,
+        }),
+        Box::new(NoEncoder),
+        Default::default(),
+    ));
+    let cfg = McpConfig {
+        enabled: true,
+        tokens: vec![entry("wake", TOKEN, scopes)],
+        ..Default::default()
+    };
+    t.mcp = Mcp::new(&cfg, Path::new("."), deps, "https", 8443);
+    t.app = routes(t.mcp.clone()).layer(MockConnectInfo(SocketAddr::from(([192, 0, 2, 9], 4000))));
+    let sid = init(&t.app, Some(TOKEN)).await;
+    let r = call_tool(
+        &t.app,
+        &sid,
+        Some(TOKEN),
+        "wake_target",
+        json!({"wait_secs": 1}),
+    )
+    .await;
+    (t, r)
+}
+
+#[tokio::test]
+async fn wake_target_waits_for_a_picture_without_clicking_or_typing() {
+    let (t, r) = wake(true, false, &Scope::ALL).await;
+    assert!(text(&r).starts_with("woke: yes"), "{:?}", r.body);
+    assert_eq!(r.body["result"]["content"][1]["type"], "image");
+    let ev = t.hid.events();
+    let shift = Key::from_web_name("ShiftLeft").unwrap();
+    assert_eq!(ev.len(), 4, "{ev:?}");
+    assert!(ev.iter().all(
+        |e| matches!(e, HidEvent::MouseAbs { .. } | HidEvent::MouseRel { .. })
+            || matches!(e, HidEvent::Key { key, .. } if *key == shift)
+    ));
+
+    let (_, r) = wake(false, false, &[Scope::Control]).await;
+    assert!(text(&r).starts_with("woke: no"), "{:?}", r.body);
+    assert_eq!(r.body["result"]["isError"], false);
+    assert_eq!(
+        r.body["result"]["content"].as_array().unwrap().len(),
+        1,
+        "no picture without the view scope"
+    );
+
+    let (_, r) = wake(true, true, &Scope::ALL).await;
+    assert!(text(&r).starts_with("woke: already_on"), "{:?}", r.body);
+}
+
+#[tokio::test]
+async fn settings_tools_change_the_pages_settings() {
+    let t = setup(vec![entry("all", TOKEN, &Scope::ALL)]);
+    let sid = init(&t.app, Some(TOKEN)).await;
+    t.mcp.hub().set_screen(&sid, Screen::full(100, 50));
+    let call = |name, args| call_tool(&t.app, &sid, Some(TOKEN), name, args);
+    let v = |r: &Res| serde_json::from_str::<Value>(&text(r)).unwrap();
+    assert_eq!(
+        v(&call("settings_get", json!({})).await)["keep_awake"]["mode"],
+        "off"
+    );
+    let r = call(
+        "settings_set",
+        json!({"pointer": {"mode": "relative"}, "keep_awake": {"mode": "always"}}),
+    )
+    .await;
+    assert_eq!(v(&r)["pointer"]["absolute"], false, "{}", text(&r));
+    assert_eq!(v(&r)["keep_awake"]["mode"], "always");
+    assert!(!t.ctrl.pointer_absolute(), "the page's setting");
+    let r = call("mouse_move", json!({"x": 1, "y": 1})).await;
+    assert!(text(&r).contains("settings_set"), "{}", text(&r));
+    for bad in [
+        json!({}),
+        json!({"auth": {}}),
+        json!({"pointer": {"mode": "touch"}}),
+        json!({"keep_awake": {"idle_secs": 0}}),
+        json!({"video": {"fps_limit": 30}}),
+    ] {
+        let r = call("settings_set", bad.clone()).await;
+        assert_eq!(r.body["result"]["isError"], true, "{bad}");
+    }
 }
 
 #[test]

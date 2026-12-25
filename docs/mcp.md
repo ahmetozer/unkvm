@@ -48,6 +48,9 @@ access (the NAT/WebRTC tunnel is for the web UI); approving a pairing request is
 | `mouse_click` | control | left, right, middle, back or forward; single, double or triple; at x, y or where the pointer is |
 | `mouse_scroll` | control | wheel up or down by steps, optionally at x, y |
 | `mouse_drag` | control | press at the first point of a path `[[x, y], ...]`, move through the points holding the button, release at the last (drag and drop, drawing) |
+| `wake_target` | control | wakes the screen (a Shift tap and a pointer nudge that returns; nothing typed or clicked), then waits for a picture: `wait_secs` (0-30, default 5) |
+| `settings_get` | control | the run-time settings and what may be chosen: `video`, `pointer`, `keep_awake` |
+| `settings_set` | control | changes them; a partial object, e.g. `{"video": {"fps_limit": 30}}` |
 | `media_list` | media | the images in `[media] isodir` and the one inserted |
 | `media_insert` | media | insert an image as a CD-ROM or a removable disk |
 | `media_eject` | media | eject it |
@@ -57,8 +60,31 @@ The tools run the same code as the web UI: the screenshot is the capture's own J
 source has them (a USB dongle in MJPEG mode), else the next raw frame encoded on the device; it
 starts the capture for a moment when nobody is watching. Keys and the pointer go to the same HID
 as the page's (to the USB helper when it has them), mapped into `[hid] pointer_area` like the
-page's. `mouse_*` with coordinates need the absolute pointer. With a USB helper, virtual media is
+page's. `mouse_*` with coordinates need the absolute pointer (`settings_set`, `pointer.mode`). With a USB helper, virtual media is
 the helper's drive, reached over the link exactly as the web UI's.
+
+### Waking and keeping awake
+
+`wake_target` sends the input of the web page's Wake target button and then looks at the capture
+until the picture is not black. It answers `woke: yes`, `no` (still black, or no video signal)
+or `already_on` (the screen showed a picture before; a source that draws its own "no signal"
+card counts as that), `unknown` without video, and adds a screenshot for a session with `view`.
+
+### Settings
+
+`settings_get` and `settings_set` work on the web page's Settings, through the same code, so
+they are checked the same way, saved on the device (unless its disk is read-only) and stay
+after the session ends. An open settings panel shows video changes when it is opened again.
+
+| Group | Fields |
+|---|---|
+| `video` | `bitrate_kbps` (100-20000), `fps_limit` (0-120, 0: none), `gop` (0-1000), `auto`, `preset`, `capture` `{width, height, fps}` (resolution and frame rate, one of `capture.modes`), `encoder` (`auto`, `hardware`, `software`), `jpeg_decoder` (`auto`, `hardware`, `software`) |
+| `pointer` | `mode` (`default`, `absolute`, `relative`; [`[hid] pointer`](config.md)), `area` `[x, y, width, height]` in percent |
+| `keep_awake` | `mode` (`off`, `on_stream`, `always`), `idle_secs`, `radius`, `period_ms`, `interval_ms` ([`[hid.keep_awake]`](config.md)) |
+
+To keep the target from sleeping, set `keep_awake.mode` to `always`: an AI client is not a
+viewer, so `on_stream` does not run for it alone. It waits while anyone gives input or holds a
+mouse button. Login, network, remote access, link and MCP settings are not reachable.
 
 ### The mouse
 

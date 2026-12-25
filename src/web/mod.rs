@@ -465,6 +465,7 @@ pub async fn run(
             ctrl: ctrl.clone(),
             pipeline: state.pipeline.clone(),
             media: media_routes(&state),
+            video: Some(state.clone()),
         };
         let port = cfg
             .server
