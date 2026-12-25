@@ -105,6 +105,8 @@ export interface SoundView {
   detail: string;
   /** The device has a source and sound can be turned on. */
   usable: boolean;
+  /** The detail only repeats what the switch shows: the Settings panel leaves the line out. */
+  plain?: boolean;
 }
 
 /** The speaker button and the panel's text, from the state. */
@@ -121,14 +123,14 @@ export function soundView(s: SoundState): SoundView {
       usable: false,
     };
   }
-  if (!s.pref.on) return { icon: 'off', title: 'Sound off', detail: 'Sound is off. Turn it on to hear the target computer.', usable: true };
+  if (!s.pref.on) return { icon: 'off', title: 'Sound off', detail: 'Sound is off. Turn it on to hear the target computer.', usable: true, plain: true };
   if (s.playback === 'blocked') {
     return { icon: 'blocked', title: 'Tap to start sound', detail: 'The browser did not start the sound by itself; tap the speaker button.', usable: true };
   }
   if (st && st.state === 'error') {
     return { icon: 'on', title: 'Sound on (device problem)', detail: `Sound is on, but the device reports a problem: ${st.error ?? 'unknown'}. It keeps retrying.`, usable: true };
   }
-  if (s.playback === 'playing') return { icon: 'on', title: 'Sound on', detail: 'Sound is on.', usable: true };
+  if (s.playback === 'playing') return { icon: 'on', title: 'Sound on', detail: 'Sound is on.', usable: true, plain: true };
   return { icon: 'on', title: 'Sound on (connecting)', detail: 'Sound is on; waiting for the audio stream.', usable: true };
 }
 

@@ -207,7 +207,7 @@ describe('Settings > Remote access switch (render)', () => {
     expect(h).toContain('203.0.113.7:8090');
     expect(h).toContain('1 connection');
     expect(h).toContain("Another router (often the provider's) is in front of yours. Outside connections come in on the public address shown, kept open by this device; whether the provider lets them in depends on the provider.");
-    expect(h).toContain('address not saved');
+    expect(h).toContain('not saved in this browser');
   });
   it('unavailable: disabled switch and the reason', () => {
     const h = html(sw({ available: false, unavailable_reason: 'no WebRTC engine' }));

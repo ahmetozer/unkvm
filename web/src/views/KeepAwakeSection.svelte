@@ -6,8 +6,9 @@
   // Settings > Input > Keep awake: Off / While streaming / Always, the idle time, and (advanced) the
   // circle's size and speed. Kept on the device for every viewer (lib/keepawake.ts).
   import type { ControlState } from '../lib/control';
-  import { MODES, putKeepAwake, settingsProblem, shownInfo, statusText, type KeepAwakeInfo, type KeepAwakeSettings } from '../lib/keepawake';
+  import { MODES, putKeepAwake, settingsProblem, shownInfo, statusNews, statusText, type KeepAwakeInfo, type KeepAwakeSettings } from '../lib/keepawake';
   import HelpTip from './HelpTip.svelte';
+  import Fold from './Fold.svelte';
 
   let { control }: { control: ControlState } = $props();
 
@@ -44,18 +45,20 @@
 <div class="keep" data-testid="keep-awake-section">
   <HelpTip label="Keep awake">
     {#snippet head()}<span>Keep awake</span>{/snippet}
-    After a while without input the device moves the target's pointer in a tiny circle, so the target does not sleep.
-    Any key, click or move stops it at once and puts the pointer back. Always also works with no browser open.
+    {#snippet value()}
+      <span class="chips" role="radiogroup" aria-label="Keep awake">
+        {#each MODES as m (m.id)}
+          <button class="chip" role="radio" aria-checked={info?.mode === m.id} class:sel={info?.mode === m.id}
+            disabled={busy || !info} onclick={() => save({ mode: m.id })} data-testid="keep-awake-{m.id}">{m.name}</button>
+        {/each}
+      </span>
+    {/snippet}
+    <p>After a while without input the device moves the target's pointer in a tiny circle, so the target does not sleep.
+    Any key, click or move stops it at once and puts the pointer back.</p>
+    <p>{#each MODES as m, i (m.id)}{i ? '; ' : ''}{m.name}: {m.sub}{/each}. Always also works with no browser open.</p>
   </HelpTip>
-  <div class="chips" role="radiogroup" aria-label="Keep awake">
-    {#each MODES as m (m.id)}
-      <button class="chip" role="radio" aria-checked={info?.mode === m.id} class:sel={info?.mode === m.id}
-        disabled={busy || !info} onclick={() => save({ mode: m.id })} data-testid="keep-awake-{m.id}">
-        {m.name}<small>{m.sub}</small>
-      </button>
-    {/each}
-  </div>
-  <p class="why" class:on={info?.status.active} data-testid="keep-awake-status" role="status">{line}</p>
+  <!-- "Off." under the Off button, or the idle time that the field below shows, says nothing new. -->
+  {#if statusNews(info)}<p class="why" class:on={info?.status.active} data-testid="keep-awake-status" role="status">{line}</p>{/if}
   {#if info?.status.active}<p class="why" data-testid="keep-awake-paused-hint">Input is paused while Settings is open: close it, then any touch, click or key stops the circling.</p>{/if}
 
   <HelpTip label="Idle time">
@@ -67,8 +70,7 @@
     Seconds without any key, click, move or wheel from any viewer before the circling starts.
   </HelpTip>
 
-  <details data-testid="keep-awake-advanced">
-    <summary>Advanced</summary>
+  <Fold label="Advanced" summary="circle size and speed" testid="keep-awake-advanced">
     <div class="grid">
       <label>Radius px<input type="number" min="1" max="50" step="1" value={info?.radius ?? 3} disabled={busy || !info}
         onchange={(e) => num('radius', e.currentTarget.value)} data-testid="keep-awake-radius" /></label>
@@ -77,15 +79,18 @@
       <label>A move every, ms<input type="number" min="20" max="1000" step="10" value={info?.interval_ms ?? 80} disabled={busy || !info}
         onchange={(e) => num('interval_ms', e.currentTarget.value)} /></label>
     </div>
-  </details>
+  </Fold>
   {#if error}<p class="err" role="alert">{error}</p>{/if}
 </div>
 
 <style>
   .keep { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
-  .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  /* The choices sit on the label's line; narrow screens wrap them below it. */
+  .keep :global(.helprow) { flex-wrap: wrap; row-gap: 6px; }
+  .chips { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .chips .chip { justify-items: center; text-align: center; padding: 6px 12px; font-size: 0.85rem; }
   .chip {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 8px 10px;
     display: grid;
     justify-items: start;
@@ -98,10 +103,9 @@
     cursor: pointer;
   }
   .chip:disabled { opacity: 0.6; cursor: default; }
-  .chip small { color: var(--muted); font-size: 0.75rem; }
   .chip.sel { border-color: var(--accent); color: var(--accent); }
   input[type='number'] {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     width: 100%;
     box-sizing: border-box;
     padding: 0 8px;
@@ -114,8 +118,6 @@
   #keep-awake-idle { width: 7em; }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 8px; }
   .grid label { display: grid; gap: 2px; color: var(--muted); font-size: 0.8rem; }
-  details { display: grid; gap: 6px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; min-height: 32px; }
   .why { margin: 0; color: var(--muted); font-size: 0.8rem; }
   .why.on { color: var(--accent); }
   .err { margin: 0; color: var(--danger); font-size: 0.8rem; }

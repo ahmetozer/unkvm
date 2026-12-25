@@ -69,11 +69,11 @@
   dl.rows { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
   dt { color: var(--muted); font-size: 0.8rem; }
   dd { margin: 0; font: 0.85rem/1.4 var(--ui); overflow-wrap: anywhere; }
-  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: 44px; }
+  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: var(--ctl, 44px); }
   .row span { color: var(--muted); }
   input[type='checkbox'] { width: 28px; height: 28px; accent-color: var(--accent); }
   button.text {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 0 12px;
     background: var(--panel-2);
     border: 1px solid var(--line);

@@ -30,7 +30,8 @@ const html = (c: unknown, props: any) => render(c as never, { props }).body;
 describe('CaptureSection', () => {
   it('shows the running mode and every offered size and rate, as plain selects', () => {
     const h = html(CaptureSection, { initial: info });
-    expect(h).toContain('Capturing 1280×720 · 30 fps');
+    // The selects say what is captured: no line repeats it.
+    expect(h).not.toContain('Capturing');
     expect(h).toContain('Resolution');
     expect(h).toContain('Frame rate');
     expect(h).toContain('1920×1080');
@@ -42,6 +43,9 @@ describe('CaptureSection', () => {
   });
   it('shows an error from the last change', () => {
     expect(html(CaptureSection, { initial: { ...info, error: 'device busy' } })).toContain('Last change failed: device busy');
+  });
+  it('says what is set while nothing is captured', () => {
+    expect(html(CaptureSection, { initial: { ...info, current: null } })).toContain('Set to 1280×720 · 30 fps (used when video starts)');
   });
   it('shows nothing when the device offers no modes', () => {
     expect(html(CaptureSection, { initial: { ...info, modes: [] } })).not.toContain('<select');
@@ -334,7 +338,9 @@ describe('InputSection', () => {
     expect(h).toContain('>838<');
     expect(h).toContain('90 events');
     expect(h).toContain('0 presses (0 key events), no key received yet');
-    expect(h).toContain('6 ok, 0 errors');
+    expect(h).toContain('6 ok (1 status polls), 0 errors');
+    // Counters are behind the closed Details line.
+    expect(h).toMatch(/aria-expanded="false"[^>]*data-testid="input-details"/);
     const k = page({ inputStats: { ...input, keys: 4, key_presses: 2, last_key_age_ms: 3000 }, inputStatsAt: Date.now() });
     expect(k).toContain('2 presses (4 key events), last key received 3 s ago');
     expect(page({ inputStats: null })).toContain('Nothing received yet');
@@ -445,8 +451,9 @@ describe('CameraSection and CameraButton', () => {
   it('live: state line, three selects, the figures; the device picker only with two cameras', () => {
     const h = html(CameraSection, { camera: cam(), stats, onToggle() {}, setPrefs() {} });
     expect(h).toContain('data-testid="camera-switch"');
-    expect(h).toContain('Camera on');
-    expect(h).toContain("USB helper's camera");
+    // Obvious (it goes to the target): no "Goes to".
+    expect(h).not.toContain('Goes to');
+    expect(h).toMatch(/aria-expanded="false"[^>]*data-testid="camera-details"/);
     expect(h).toContain('640×480 @ 30');
     expect(h).toContain('12 fps, 30 KB');
     expect(h).toContain('41 ms');

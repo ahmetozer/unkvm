@@ -270,6 +270,8 @@ export interface CameraView {
   detail: string;
   /** The button toggles (else it explains). */
   usable: boolean;
+  /** The detail only repeats what the switch shows: the Settings panel leaves the line out. */
+  plain?: boolean;
 }
 
 /** The camera button's and the panel's text (short). */
@@ -280,7 +282,7 @@ export function cameraView(s: CameraState): CameraView {
     if (st && !st.ready) return { icon: 'none', title: 'Camera: no destination', detail: st.reason ?? 'not available', usable: false };
     if (s.refused) return { icon: 'off', title: 'Camera stopped', detail: s.refused, usable: true };
     if (s.resumable) return { icon: 'off', title: 'Camera off (was on)', detail: 'It was on before the page reloaded: click to turn it on again.', usable: true };
-    return { icon: 'off', title: 'Camera off', detail: '', usable: true };
+    return { icon: 'off', title: 'Camera off', detail: '', usable: true, plain: true };
   }
   if (s.phase === 'asking') return { icon: 'asking', title: 'Camera: asking for permission', detail: 'Waiting for the browser.', usable: true };
   if (s.phase === 'denied') return { icon: 'denied', title: 'Camera blocked', detail: 'Allow the camera for this site in the browser.', usable: true };
@@ -292,7 +294,7 @@ export function cameraView(s: CameraState): CameraView {
   }
   if (!h) return { icon: 'live', title: 'Camera on', detail: 'Connecting.', usable: true };
   if (!h.streaming) return { icon: 'live', title: 'Camera on (target not using it)', detail: 'Nothing is sent until the target opens it.', usable: true };
-  return { icon: 'live', title: 'Camera on', detail: `Target: ${h.width}×${h.height}${h.fps ? ` @ ${h.fps} fps` : ''}.`, usable: true };
+  return { icon: 'live', title: 'Camera on', detail: `Target: ${h.width}×${h.height}${h.fps ? ` @ ${h.fps} fps` : ''}.`, usable: true, plain: true };
 }
 
 export interface CameraDeps {

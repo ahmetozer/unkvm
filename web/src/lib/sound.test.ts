@@ -72,7 +72,8 @@ describe('soundView', () => {
   });
 
   it('follows the choice and the playback', () => {
-    expect(view({})).toMatchObject({ icon: 'off', usable: true, title: 'Sound off' });
+    expect(view({})).toMatchObject({ icon: 'off', usable: true, title: 'Sound off', plain: true });
+    expect(view({ pref: { on: true, volume: 1 }, playback: 'blocked' }).plain).toBeFalsy();
     expect(view({ pref: { on: true, volume: 1 }, playback: 'waiting' })).toMatchObject({ icon: 'on', title: 'Sound on (connecting)' });
     expect(view({ pref: { on: true, volume: 1 }, playback: 'playing' })).toMatchObject({ icon: 'on', title: 'Sound on' });
     expect(view({ pref: { on: true, volume: 1 }, playback: 'blocked' })).toMatchObject({ icon: 'blocked', usable: true });

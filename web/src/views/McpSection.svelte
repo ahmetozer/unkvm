@@ -6,6 +6,7 @@
   // Settings > AI access (MCP): requests waiting, the AI clients connected (with a disconnect
   // each), tokens held off, how to connect Claude Code, and the recent tool calls. docs/mcp.md.
   import McpRequest from './McpRequest.svelte';
+  import Fold from './Fold.svelte';
   import {
     accessText,
     authorised,
@@ -92,23 +93,21 @@
     {/each}
 
     {#if !remote && urls.length > 0}
-      <details>
-        <summary>Connect Claude Code</summary>
+      <Fold label="Connect Claude Code">
         <p class="why">On the AI client's computer{st.pairing ? ' (it then asks for a code to approve here)' : ''}:</p>
         {#each urls as u (u)}<pre data-testid="mcp-command">claude mcp add --transport http unkvm {u}</pre>{/each}
         <p class="why">With a token from <code>unkvm mcp-token add</code> add <code>--header "Authorization: Bearer …"</code>. HTTPS needs the device's CA: see docs/mcp.md.</p>
-      </details>
+      </Fold>
     {/if}
 
     {#if (st.log ?? []).length > 0}
-      <details>
-        <summary>Recent tool calls</summary>
+      <Fold label="Recent tool calls" summary={String((st.log ?? []).length)}>
         <ul class="log" data-testid="mcp-log">
           {#each st.log ?? [] as e, i (i)}
             <li class:fail={!e.ok}><small>{timeText(e.at_ms)}</small> {e.client || 'AI'}: <code>{e.tool}</code>{#if e.detail} <small>{e.detail}</small>{/if}{#if !e.ok} <small class="bad">failed</small>{/if}</li>
           {/each}
         </ul>
-      </details>
+      </Fold>
     {/if}
     {#if error}<p class="err" role="alert">{error}</p>{/if}
   {/if}
@@ -121,15 +120,17 @@
   small { color: var(--muted); font-size: 0.75rem; }
   .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   .list li { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; overflow-wrap: anywhere; }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  /* The client on the left, its Disconnect on the right. */
+  .list li { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+  .list li > .head, .list li > small { grid-column: 1; }
+  .actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; gap: 8px; flex-wrap: wrap; }
   .held { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 0.85rem; }
   pre { margin: 4px 0; padding: 6px 8px; background: var(--panel-2); border-radius: 6px; font-family: var(--mono); font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   code { font-family: var(--mono); font-size: 0.8rem; }
-  summary { cursor: pointer; font-size: 0.85rem; }
-  .log { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-size: 0.8rem; }
+  .log { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 0.8rem; }
   .log li { overflow-wrap: anywhere; }
   .bad, .err { color: var(--danger); }
-  button.text { min-height: 44px; padding: 0 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; color: var(--text); font: inherit; cursor: pointer; }
+  button.text { min-height: var(--ctl, 44px); padding: 0 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; color: var(--text); font: inherit; cursor: pointer; }
   button.danger { border-color: var(--danger); color: var(--danger); }
   button:disabled { opacity: 0.6; }
 </style>

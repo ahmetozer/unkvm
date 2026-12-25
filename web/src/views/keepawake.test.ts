@@ -24,7 +24,9 @@ describe('KeepAwakeSection', () => {
     expect(h).toContain('While streaming');
     expect(h).toMatch(/value="25"/);
     expect(h).toContain('Help: Keep awake');
-    expect(h).toContain('Starts after 25 s without input.');
+    // The idle time is in its own field: no sentence repeats it.
+    expect(h).not.toContain('Starts after 25 s without input.');
+    expect(h).not.toContain('keep-awake-status');
     expect(h).toContain('Advanced');
   });
   it('says when it moves, and why an old helper cannot', () => {

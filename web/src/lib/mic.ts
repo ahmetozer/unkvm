@@ -115,6 +115,8 @@ export interface MicView {
   detail: string;
   /** The button toggles (else it explains). */
   usable: boolean;
+  /** The detail only repeats what the switch shows: the Settings panel leaves the line out. */
+  plain?: boolean;
 }
 
 /** The microphone button's and the panel's text. */
@@ -128,7 +130,7 @@ export function micView(s: MicState): MicView {
     if (noDest) {
       return { icon: 'none', title: 'Microphone: no destination', detail: `The target's USB microphone is not available now: ${st?.reason ?? 'unknown'}.`, usable: false };
     }
-    return { icon: 'off', title: 'Microphone off', detail: 'Microphone off. Turn it on to speak into the target computer through its USB microphone.', usable: true };
+    return { icon: 'off', title: 'Microphone off', detail: 'Microphone off. Turn it on to speak into the target computer through its USB microphone.', usable: true, plain: true };
   }
   if (s.phase === 'asking') return { icon: 'asking', title: 'Microphone: asking for permission', detail: 'Waiting for the browser\'s permission to use the microphone.', usable: true };
   if (s.phase === 'denied') {
@@ -147,7 +149,7 @@ export function micView(s: MicState): MicView {
     return { icon: 'live', title: 'Microphone on (no destination)', detail: `Your microphone is on, but the target's USB microphone is not available: ${st?.reason ?? 'unknown'}.`, usable: true };
   }
   const reading = st?.playout?.host_reading === false ? ' The target is not recording from it right now.' : '';
-  return { icon: 'live', title: 'Microphone on', detail: `Your microphone goes to the target computer.${reading}`, usable: true };
+  return { icon: 'live', title: 'Microphone on', detail: `Your microphone goes to the target computer.${reading}`, usable: true, plain: reading === '' };
 }
 
 /** What the device said to `postMic`: taken, or refused (409, why) or failed. */

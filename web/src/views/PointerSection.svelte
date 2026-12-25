@@ -10,6 +10,7 @@
   import type { InputController } from '../lib/input';
   import { FULL, PRESETS, areaFromPixels, areaProblem, presetOf, putPointer, round2, type Area, type PointerMode } from '../lib/pointer';
   import HelpTip from './HelpTip.svelte';
+  import Fold from './Fold.svelte';
 
   let { control, input = null }: { control: ControlState; input?: InputController | null } = $props();
 
@@ -54,18 +55,18 @@
 <div class="pointer" data-testid="pointer-section">
   <HelpTip label="Pointer">
     {#snippet head()}<span>Pointer</span>{/snippet}
+    {#snippet value()}
+      <span class="chips" role="radiogroup" aria-label="Pointer">
+        {#each [['absolute', 'Absolute'], ['relative', 'Relative']] as [m, name] (m)}
+          <button class="chip" role="radio" aria-checked={info?.absolute === (m === 'absolute')} class:sel={info?.absolute === (m === 'absolute')}
+            disabled={busy || !info?.switchable} onclick={() => save({ mode: m as PointerMode })} data-testid="pointer-{m}">{name}</button>
+        {/each}
+      </span>
+    {/snippet}
     Absolute puts the target's pointer where you point. Relative moves it by your own mouse's travel, like a
     plain mouse; use it when the target maps the absolute pointer to another display than the captured one.
     The target always has both; the choice is kept on the device for every viewer.
   </HelpTip>
-  <div class="chips" role="radiogroup" aria-label="Pointer">
-    {#each [['absolute', 'Absolute', 'goes where you point'], ['relative', 'Relative', 'moves like a mouse']] as [m, name, sub] (m)}
-      <button class="chip" role="radio" aria-checked={info?.absolute === (m === 'absolute')} class:sel={info?.absolute === (m === 'absolute')}
-        disabled={busy || !info?.switchable} onclick={() => save({ mode: m as PointerMode })} data-testid="pointer-{m}">
-        {name}<small>{sub}</small>
-      </button>
-    {/each}
-  </div>
   {#if info && !info.switchable}<p class="why">This device's HID has one kind of pointer ({info.absolute ? 'absolute' : 'relative'}).</p>{/if}
 
   {#if info && !info.absolute && lock && input}
@@ -102,8 +103,7 @@
         <label>{l} %<input type="number" min="0" max="100" step="0.01" bind:value={draft[i]} /></label>
       {/each}
     </div>
-    <details>
-      <summary>From the target's display settings</summary>
+    <Fold label="From the target's display settings">
       <div class="grid">
         <label>Desktop width px<input type="number" min="0" bind:value={px.dw} /></label>
         <label>Desktop height px<input type="number" min="0" bind:value={px.dh} /></label>
@@ -116,7 +116,7 @@
       <button class="text" disabled={!fromPx} onclick={() => fromPx && (draft = [...fromPx])} data-testid="pointer-from-px">
         {fromPx ? `Use ${fromPx.map(round2).join(', ')} %` : 'Enter the sizes'}
       </button>
-    </details>
+    </Fold>
     {#if draftProblem}<p class="err">{draftProblem}</p>{/if}
     <div class="actions">
       <button class="text" onclick={() => (custom = false)}>Cancel</button>
@@ -128,9 +128,12 @@
 
 <style>
   .pointer { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
-  .chips { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  /* The choices sit on the label's line; narrow screens wrap them below it. */
+  .pointer :global(.helprow) { flex-wrap: wrap; row-gap: 6px; }
+  .chips { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .chips .chip { justify-items: center; text-align: center; padding: 6px 12px; font-size: 0.85rem; }
   .chip {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 8px 10px;
     display: grid;
     justify-items: start;
@@ -143,10 +146,9 @@
     cursor: pointer;
   }
   .chip:disabled { opacity: 0.6; cursor: default; }
-  .chip small { color: var(--muted); font-size: 0.75rem; }
   .chip.sel { border-color: var(--accent); color: var(--accent); }
   select, input[type='number'] {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 0 8px;
     background: var(--panel-2);
     border: 1px solid var(--line);
@@ -157,11 +159,9 @@
   input[type='number'] { width: 100%; box-sizing: border-box; }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
   .grid label { display: grid; gap: 2px; color: var(--muted); font-size: 0.8rem; }
-  details { display: grid; gap: 6px; }
-  summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; min-height: 32px; }
   .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   button.text {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 0 12px;
     background: var(--panel-2);
     border: 1px solid var(--line);

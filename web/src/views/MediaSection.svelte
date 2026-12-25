@@ -147,21 +147,23 @@
       <p>CD: a CD-ROM drive, for ISO images; Windows installers need it. Flash: a USB stick, for .img disk images and hybrid ISOs (most Linux installers); try it when a CD does not boot.</p>
       <p>Changing the mode of the inserted image ejects and inserts it again.</p>
     </HelpTip>
-    <div class="modes" role="radiogroup" aria-label="Insert as">
-      {#each ['cd', 'flash'] as const as m (m)}
-        <button type="button" class="chip" role="radio" aria-checked={mode === m} class:sel={mode === m} onclick={() => (mode = m)} data-testid={`media-mode-${m}`}>
-          {modeText(m)}<small>{m === 'cd' ? 'CD-ROM, ISO images' : 'USB stick, .img and hybrid ISO'}</small>
-        </button>
-      {/each}
+    <!-- One line: how the next Insert goes in, and what to do with the image that is in. -->
+    <div class="insertas">
+      <span id="media-as">Insert as</span>
+      <span class="modes" role="radiogroup" aria-labelledby="media-as">
+        {#each ['cd', 'flash'] as const as m (m)}
+          <button type="button" class="chip" role="radio" aria-checked={mode === m} class:sel={mode === m} onclick={() => (mode = m)} data-testid={`media-mode-${m}`}>{modeText(m)}</button>
+        {/each}
+      </span>
+      {#if inserted}
+        <span class="actions">
+          {#if !inserted.external && inserted.mode !== mode}
+            <button type="button" class="text" disabled={busy} onclick={() => insert(inserted.name)} data-testid="media-switch">As {modeText(mode)}</button>
+          {/if}
+          <button type="button" class="text" disabled={busy} onclick={eject} data-testid="media-eject">Eject</button>
+        </span>
+      {/if}
     </div>
-    {#if inserted}
-      <div class="actions">
-        {#if !inserted.external && inserted.mode !== mode}
-          <button type="button" class="text" disabled={busy} onclick={() => insert(inserted.name)} data-testid="media-switch">As {modeText(mode)}</button>
-        {/if}
-        <button type="button" class="text" disabled={busy} onclick={eject} data-testid="media-eject">Eject</button>
-      </div>
-    {/if}
 
     {#if st.images.length === 0 && st.partial.length === 0}
       <p class="why">No images yet{canChange ? ': upload an .iso or .img file' : ''}.</p>
@@ -249,9 +251,13 @@
   .media { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
   p { margin: 0; }
   .off, .why { color: var(--muted); font-size: 0.85rem; }
-  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .insertas { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .insertas > span:first-child { color: var(--muted); }
+  .insertas .actions { margin-left: auto; }
+  .modes { display: inline-flex; gap: 6px; }
+  .modes .chip { justify-items: center; padding: 6px 12px; font-size: 0.85rem; }
   .chip {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 8px 10px;
     display: grid;
     justify-items: start;
@@ -263,10 +269,11 @@
     font: inherit;
     cursor: pointer;
   }
-  .chip small { color: var(--muted); font-size: 0.75rem; }
   .chip.sel { border-color: var(--accent); color: var(--accent); }
   .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-  li { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+  /* Name and size on the left, its buttons on the right: one line per image. */
+  li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+  li > .confirm { grid-column: 1 / -1; }
   li.in { border-color: var(--accent); }
   li.partial { border-style: dashed; }
   .file { display: grid; min-width: 0; }
@@ -280,7 +287,7 @@
   progress { width: 100%; height: 10px; accent-color: var(--accent); }
   .foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   button.text {
-    min-height: 44px;
+    min-height: var(--ctl, 44px);
     padding: 0 12px;
     background: var(--panel-2);
     border: 1px solid var(--line);

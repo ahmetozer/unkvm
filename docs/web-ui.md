@@ -6,6 +6,8 @@ Source in `web/` (TypeScript, Svelte 5, Vite). The built files in `web/dist` are
 npm 11 are what CI uses) and the `make` build, test and lint targets do it when `web/dist`
 is missing; after changing anything in `web/src`, run `make web` again. `make web-check`
 runs the type check and unit tests.
+`npm run dev` in `web/` proxies `/api` to a running unkvm (`UNKVM_URL`, default `https://localhost:8443`);
+`UNKVM_MOCK=1 npm run dev` serves a fake device from memory instead (`web/build/devmock.ts`, dev server only, never in `vite build`) to look at the UI without one.
 `node_modules` is git-ignored. The page makes no external request: system fonts only,
 no CDN, no STUN; the server sends a CSP of `default-src 'self'` with the HTML.
 
@@ -48,7 +50,7 @@ in that answer (`keepLoginFresh` in `lib/api.ts`); the answer is not acted on.
 | `lib/signalling.ts` | per-page `client_id` and offer error handling (HTTP 429 stops the retries) |
 | `lib/link.ts` | how the device is reached: direct (own origin) or remote (dial-in tunnel); `request()` for every HTTP call, `openControl()` for the control socket, `openMjpeg()` for the MJPEG pictures (see Remote access below) |
 | `lib/remote/` | dial-in client: `wire.ts` (ufrag, tag, answer SDP), `frame.ts` + `http.ts` (HTTP over the `api` channel), `controlchannel.ts` (`control` channel as a socket), `record.ts` (endpoint record in IndexedDB), `keeper.ts` (refresh, Settings info), `resume.ts` (remembered login), `settings.ts` (the Remote access switch), `dial.ts` |
-| `views/` | `Main` (remote screen), `Screen`, `Toolbar`, `SettingsPanel` (+ `VideoSection`, `ProcessingSection`, `InputSection`, `AboutSection`), `HidLights`, `StatsOverlay`, `AuthForm`, `Latency` |
+| `views/` | `Main` (remote screen), `Screen`, `Toolbar`, `SettingsPanel` (+ `VideoSection`, `ProcessingSection`, `InputSection`, `AboutSection`, `Fold`), `HidLights`, `StatsOverlay`, `AuthForm`, `Latency` |
 
 ## No picture although connected, still picture
 
@@ -172,10 +174,11 @@ reading the keyboard/mouse (asleep or powered off?)". The tooltip and the Input 
 this in words (`lib/hidstatus.ts`), not only by colour. The firmware itself sends a USB remote
 wakeup when a key or mouse report arrives while the bus is suspended.
 
-The Input section shows both states as text, the outputs, the lock keys, the last valid reply,
-events sent, error counts by kind and the last error (`hid_stats`), and:
+The Input section shows both lights in one line (and a state in words while its light is not
+green); behind its Details line the outputs, the lock keys, the last valid reply, events sent,
+error counts by kind and the last error (`hid_stats`). And:
 
-- **Received from this browser** (`input_stats`): key presses and key events, pointer moves,
+- **Received from this browser** (`input_stats`, under Details; the touch hint is in the open): key presses and key events, pointer moves,
   button events, wheel steps, "last key received N s ago" (or "no key received yet"), and the
   HID's ok/error replies. It answers "did my key press arrive?". On a touch device, when pointer
   events arrived but no key event did in this session, a hint says that keys are sent with the
@@ -257,7 +260,33 @@ one vertically scrolling body (`overflow-y: auto`, momentum scrolling, `overscro
 contain`, no horizontal scroll, safe-area insets on all sides; the page behind does not scroll).
 On a tablet or desktop it is a 420 px drawer on the right and the video stays visible beside it.
 It closes with the close button, Escape or a tap on the dim backdrop. Everything in it is a plain
-button, select, slider or switch of at least 44 px; nothing depends on hover.
+button, select, slider or switch; nothing depends on hover. A control is 44 px high wherever there
+is a touch screen (`any-pointer: coarse`) and 36 px with a mouse only (`--ctl` on the sheet).
+
+What is in the open and what is not (the rule for new settings too):
+
+- A control someone changes stays in the open, on one line where it fits: label, "?", control
+  (capture resolution and rate, picture shape, pointer, touch mode, keep awake, the decoder and
+  encoder choices, Insert as). Explanations are behind the "?" (`views/HelpTip.svelte`), not in
+  sub-labels or sentences.
+- Live figures, device details and set-once numbers are behind one closed line per section
+  (`views/Fold.svelte`: a button with `aria-expanded`, the content stays in the page, hidden). The
+  line shows the one figure worth a glance ("sending 2.8 Mbit/s", "decode hardware · H.264
+  hardware", the helper's version). Folds: Video "Live figures"; Sound "Details"; microphone "Voice
+  processing" (the three switches and the device's figures); Camera "Details"; Input "Details"
+  (received counters, HID link, outputs, lock keys) and keep awake "Advanced"; Remote access
+  "Network and details" (port mapping and STUN with their status, what this browser keeps);
+  Video processing "Details"; USB helper "Details"; AI access "Connect Claude Code" and "Recent
+  tool calls".
+- A sentence that only repeats a control is not shown: no "Capturing 1920×1080 · 50 fps" beside
+  the capture selects (a line appears only when nothing is captured yet), no "Sound is on." under
+  a switch that is on (`plain` in `soundView`, `micView`, `cameraView`), no "Off." or "Starts
+  after N s" under keep awake (`statusNews`), no "At your cap", no "Goes to" for the microphone
+  and camera, no "remote access is on" beside the switch.
+- A problem is always in the open: a light that is not green in words, a decoder that fell back,
+  an encoder error, the helper's warning rows (not connected, slow round trip, hot, weak Wi-Fi),
+  the network limiting the bitrate, a blocked microphone or camera.
+- Sections are in the order of use; diagnostics (Video processing, USB helper, About) are last.
 
 While it is open **no input reaches the remote machine**: `Main` calls `InputController.setPaused(true)`,
 which first sends "release all" and then makes keyboard, mouse, wheel, touch, on-screen keys and
@@ -268,11 +297,11 @@ Sections (`SECTIONS` in `lib/settingspanel.ts`), stacked:
 
 | Section | Contents | Source |
 |---|---|---|
-| Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits with received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate (`CaptureSection`) | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
-| Video processing | capture size and rate; active JPEG decoder, decode ms, why not hardware / why it fell back; video encoder, titled after the codec of the latest keyframe ("H.264 encoder", "VP8 encoder", else "Video encoder"; hardware device or software), H.264 level (H.264 only), encode ms (mean of the last 10 s), error and retry, failure count, note; JPEG decoder selector Auto / Software / Hardware; video encoder selector Auto / Hardware (H.264) / Software (VP8), a choice the device cannot make disabled with the reason below. When the encoder or decoder is not active the lines say why and the last figures are shown as old (below) | stats `capture.current`, `video.encoder_active`, `decoder_active`, `last_encode_age_ms`, `last_decode_age_ms`, `h264_viewers`, `mjpeg_viewers`, `video.jpeg_decoder`, `jpeg_decoder_note`, `jpeg_decoder_failed`, `jpeg_decode_ms`, `jpeg_decoder_choice`, `encoder`, `level_idc`, `encode_ms_avg`, `encoder_error`, `encoder_retry_in_ms`, `encoder_failures`, `encoder_note`, `codec`, `encoder_choice`; settings `jpeg_decoder`, `encoder`, `encoder_unavailable` |
-| Input | keyboard and mouse state (the K and M lights in words, and what they mean), what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys, Wake target, Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct), Reset HID with its confirmation | control channel `hid`, `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake` |
+| Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, and under Live figures the cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits, and under Live figures the received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate (`CaptureSection`); picture shape | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
+| Input | keyboard and mouse state (the K and M lights, in words when one is not green), Wake target, Reset HID with its confirmation, Pointer, touch mode, Keep awake; under Details what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys. Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct), Reset HID with its confirmation | control channel `hid`, `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake` |
 | Virtual media | what is in the drive and how (CD / Flash), the mode choice for Insert, Eject, the images with size and date, Insert, Delete with a confirmation, unfinished uploads, free space, Upload with a progress bar that resumes after a dropped connection (direct connections only). Hidden without `[media] isodir`; only the reason when unavailable (`views/MediaSection.svelte`, `lib/media.ts`, [virtual-media.md](virtual-media.md)) | `GET /api/media`, `POST /api/media/insert`, `POST /api/media/eject`, `HEAD`/`PUT`/`DELETE /api/media/images/{name}` |
 | AI access | MCP pairing requests (client, address, code; what to allow, for how long; Approve, Deny), the AI clients connected with what they may do and a Disconnect each, tokens held off (Allow again), the `claude mcp add` command, the recent tool calls. Only the "off" hint without `[mcp] enabled`. A request also shows on the main screen, and "AI connected (name)" while a client has access (`views/McpSection.svelte`, `views/McpNotice.svelte`, `lib/mcp.ts`, [mcp.md](mcp.md)) | `GET /api/mcp` (every 3 s while on), `POST /api/mcp/pairing/approve`, `POST /api/mcp/pairing/deny`, `POST /api/mcp/sessions/{id}/disconnect`, `POST /api/mcp/tokens/{name}/resume` |
+| Video processing | capture size and rate; active JPEG decoder, decode ms, why not hardware / why it fell back; video encoder, titled after the codec of the latest keyframe ("H.264 encoder", "VP8 encoder", else "Video encoder"; hardware device or software), H.264 level (H.264 only), encode ms (mean of the last 10 s), error and retry, failure count, note; JPEG decoder selector Auto / Software / Hardware; video encoder selector Auto / Hardware (H.264) / Software (VP8), a choice the device cannot make disabled with the reason below. When the encoder or decoder is not active the lines say why and the last figures are shown as old (below) | stats `capture.current`, `video.encoder_active`, `decoder_active`, `last_encode_age_ms`, `last_decode_age_ms`, `h264_viewers`, `mjpeg_viewers`, `video.jpeg_decoder`, `jpeg_decoder_note`, `jpeg_decoder_failed`, `jpeg_decode_ms`, `jpeg_decoder_choice`, `encoder`, `level_idc`, `encode_ms_avg`, `encoder_error`, `encoder_retry_in_ms`, `encoder_failures`, `encoder_note`, `codec`, `encoder_choice`; settings `jpeg_decoder`, `encoder`, `encoder_unavailable` |
 | About and status | version and commit, config storage (read-only or writable), control link, video link (UDP/TCP, local/external, round trip), connected pages, the statistics overlay switch, Log out | stats `server`, `webrtc.sessions[]` (this page's by `client_id`), browser stats, control state |
 
 **Active now or last used.** The decoder and encoder lines show live figures only while they are
@@ -392,7 +421,9 @@ fetched and stored (not only at the next login). A refusal (409) shows the devic
 it cannot work at all the switch is greyed with the reason. Turning it off directly needs no
 confirmation; through the tunnel it asks first ("You are connected from outside. Turning remote
 access off disconnects you, and it can only be turned on again from the home network or VPN."),
-then stores "off" (status, the record is kept) and the device closes the tunnel. Under the switch:
+then stores "off" (status, the record is kept) and the device closes the tunnel. The selects for
+port mapping and STUN, the status block and the rows about this browser are behind "Network and
+details"; the resume days select, the two buttons and the certificate row are in the open. Under the switch:
 the persistence note when the change is not in the config file ("On until the device restarts.
 To keep it on after a restart, set [remote] enabled = true in the config file."), and while on a
 compact status block from `GET /api/nat/status` and the settings: port mapping method and external

@@ -66,6 +66,17 @@ export function statusText(k: KeepAwakeInfo | null | undefined): string {
 }
 
 /**
+ * Whether `statusText` says more than the controls do: not "Off." under the Off button and not
+ * the idle time that its own field shows, unless the USB helper does the moving.
+ */
+export function statusNews(k: KeepAwakeInfo | null | undefined): boolean {
+  if (!k) return true;
+  if (k.mode === 'off') return false;
+  const st = k.status;
+  return !st.supported || st.active || st.by === 'helper' || (k.mode === 'on_stream' && !st.streaming);
+}
+
+/**
  * What the section shows: the device's answer to this page's last change until a newer
  * `keep_awake` message arrives. So a change shows at once even when the control socket's message
  * is late or lost (the answer is the device's own state after the change, not a guess).

@@ -503,6 +503,7 @@ describe('camera views', () => {
   it('titles', () => {
     expect(cameraView(s({})).title).toBe('Camera off');
     expect(cameraView(s({})).usable).toBe(true);
+    expect(cameraView(s({})).plain).toBe(true);
     expect(cameraView(s({ status: { source: 'off', why: 'not here', ready: false } })).title).toBe('No camera on the target');
     const gone = cameraView(s({ status: { ...ready, ready: false, reason: 'USB helper not connected' } }));
     expect(gone.title).toBe('Camera: no destination');

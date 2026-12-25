@@ -7,6 +7,13 @@
   // a full-screen sheet on a phone (fixed header, scrolling body), a side drawer on a tablet or
   // desktop that leaves the video visible. While it is open no input goes to the remote machine
   // (Main pauses the input layer). Closes with the close button, Escape or a tap on the backdrop.
+  //
+  // What is in the open and what is not: a control someone changes stays in the open, one line
+  // high where it fits (label, "?", control). Live figures, device details and set-once network
+  // or timing numbers are behind one closed line per section (views/Fold.svelte) that shows the
+  // one figure worth a glance. A sentence that only repeats a control's state is not shown; a
+  // problem always is. Sections are in the order of use: what is tuned daily first, diagnostics
+  // (video processing, USB helper, about) last.
   import { onMount } from 'svelte';
   import { emptyView, getFullStats, getSettings, putSettings, viewFromStats, type Settings } from '../lib/bandwidth';
   import { clientId } from '../lib/player';
@@ -317,10 +324,6 @@
         <CameraSection {camera} stats={cameraStats} onToggle={toggleCamera} setPrefs={setCameraPrefs} refresh={refreshCamera} />
       </section>
     {/if}
-    <section id="sec-processing" aria-labelledby="h-processing">
-      <h3 id="h-processing">{sectionTitle('processing')}</h3>
-      <ProcessingSection info={proc} {choice} busy={decoderBusy} onPick={pickDecoder} encoderChoice={encChoice} encoderUnavailable={encOff} {encoderBusy} onPickEncoder={pickEncoder} />
-    </section>
     <section id="sec-input" aria-labelledby="h-input">
       <h3 id="h-input">{sectionTitle('input')}</h3>
       <InputSection {control} {input} />
@@ -337,12 +340,6 @@
         <McpSection st={mcp} remote={linkKind === 'remote' || tunnelled()} onChange={refreshMcp} />
       </section>
     {/if}
-    {#if control.helper}
-      <section id="sec-helper" aria-labelledby="h-helper">
-        <h3 id="h-helper">{sectionTitle('helper')}</h3>
-        <HelperSection {control} />
-      </section>
-    {/if}
     <section id="sec-remote" aria-labelledby="h-remote">
       <h3 id="h-remote">{sectionTitle('remote')}</h3>
       <RemoteSection info={$remoteInfo} {linkKind} onForget={() => void forget(remoteKv())} onSignOutAll={signOutAll} ca={caState} {apple}
@@ -353,6 +350,16 @@
         onCancel={() => remoteSwitch.cancel()}
         onChange={(p) => void remoteSwitch.change(p).then(pollRemote)} />
     </section>
+    <section id="sec-processing" aria-labelledby="h-processing">
+      <h3 id="h-processing">{sectionTitle('processing')}</h3>
+      <ProcessingSection info={proc} {choice} busy={decoderBusy} onPick={pickDecoder} encoderChoice={encChoice} encoderUnavailable={encOff} {encoderBusy} onPickEncoder={pickEncoder} />
+    </section>
+    {#if control.helper}
+      <section id="sec-helper" aria-labelledby="h-helper">
+        <h3 id="h-helper">{sectionTitle('helper')}</h3>
+        <HelperSection {control} />
+      </section>
+    {/if}
     <section id="sec-about" aria-labelledby="h-about">
       <h3 id="h-about">{sectionTitle('about')}</h3>
       <AboutSection {server} {link} {stats} {control} mjpeg={mode.active === 'mjpeg'} mjpegTransport={mjpegStats.transport} bind:statsOn {signOut} />
@@ -386,7 +393,11 @@
     color: var(--text);
     font-size: 0.9rem;
     overscroll-behavior: contain;
+    /* Height of a button, select or chip in the sections: 36 px for a mouse, a finger's 44 px
+       wherever there is a touch screen. */
+    --ctl: 36px;
   }
+  @media (any-pointer: coarse) { .sheet { --ctl: 44px; } }
   header {
     flex: none;
     display: flex;
@@ -409,7 +420,7 @@
   footer p { margin: 0; min-width: 0; color: var(--muted); font-size: 0.8rem; }
   .save {
     flex: none;
-    min-height: 44px;
+    min-height: var(--ctl);
     padding: 0 20px;
     background: var(--panel-2);
     border: 1px solid var(--accent);
@@ -445,7 +456,7 @@
     overscroll-behavior: contain;
     padding: 4px calc(16px + var(--sar)) calc(24px + var(--sab)) calc(16px + var(--sal));
   }
-  section { display: grid; gap: 10px; padding: 14px 0 18px; border-bottom: 1px solid var(--line); min-width: 0; }
+  section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px 0 14px; border-bottom: 1px solid var(--line); min-width: 0; }
   section:last-child { border-bottom: 0; }
   h3 { margin: 0; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
   /* A wide landscape phone: keep the lines short. */
