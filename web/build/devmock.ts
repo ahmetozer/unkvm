@@ -454,6 +454,23 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       mouse_online: true,
     });
   }
+  if (is('PUT', '/api/hid/digitizer')) {
+    const mode = String((await readJson(req)).mode);
+    if (!DIGITIZER_MODES.includes(mode)) return send(res, 400, { ok: false, code: 'bad_request', error: 'mode is off, pen, touch or pen+touch' });
+    if (HID.digitizer_note) return send(res, 409, { ok: false, code: 'refused', error: HID.digitizer_note });
+    if (digitizerSwitching) return send(res, 409, { ok: false, code: 'busy', error: 'Another switch is running' });
+    // The target sees the device re-plug: keyboard and mouse drop for a moment.
+    digitizerSwitching = true;
+    const was = HID.digitizer_mode;
+    Object.assign(HID, { keyboard_online: false, mouse_online: false, digitizer: null });
+    broadcast({ type: 'hid', ...HID });
+    await new Promise((r) => setTimeout(r, 2000));
+    Object.assign(HID, { keyboard_online: true, mouse_online: true, digitizer: digitizerCaps(mode), digitizer_mode: mode });
+    digitizerSwitching = false;
+    touch('hid.otg.digitizer', was, mode);
+    broadcast({ type: 'hid', ...HID });
+    return send(res, 200, { ok: true, mode, by: 'local', message: `The target sees the digitizer as ${mode} now`, took_ms: 2000 });
+  }
   if (is('POST', '/api/hid/reset')) {
     hidStats.resets++;
     return send(res, 200, { ok: true, by: 'local', took_ms: 1200, message: 'the keyboard and mouse were re-plugged' });
@@ -638,8 +655,15 @@ const HID = {
   mouse_output: 'usb',
   connected: true,
   mouse_switchable: true,
-  digitizer: { pen: true, touch: true, contacts: 10 },
+  digitizer: { pen: true, touch: true, contacts: 10 } as { pen: boolean; touch: boolean; contacts: number } | null,
+  // Switchable at run time (docs/digitizer.md, "Changing the mode at run time"); PUT /api/hid/digitizer.
+  digitizer_mode: 'pen+touch' as string,
+  digitizer_note: null as string | null,
 };
+const DIGITIZER_MODES = ['off', 'pen', 'touch', 'pen+touch'];
+let digitizerSwitching = false;
+const digitizerCaps = (mode: string) =>
+  mode === 'off' ? null : { pen: mode.includes('pen'), touch: mode.includes('touch'), contacts: mode.includes('touch') ? 10 : 0 };
 
 interface Client {
   sock: Duplex;

@@ -5,7 +5,8 @@
 <script lang="ts">
   // Settings > Input: the keyboard and mouse state in one line (same lights as the toolbar's K
   // and M), the target actions (Wake target and Reset HID, with its confirmation), the pointer,
-  // the touch mode and keep awake. What was received, the HID link counters, outputs and lock
+  // Pen & touch (the USB digitizer's mode, kept on the device), the touch mode, the pen, palm
+  // rejection and keep awake. What was received, the HID link counters, outputs and lock
   // keys are behind "Details".
   import { onDestroy, onMount } from 'svelte';
   import type { ControlState } from '../lib/control';
@@ -17,8 +18,18 @@
   import KeepAwakeSection from './KeepAwakeSection.svelte';
   import WakeButton from './WakeButton.svelte';
   import { ResetFlow, resetOffer, whoText, type ResetView } from '../lib/hidreset';
+  import { DIGITIZER_MODES, ModeFlow, modeLabel, parseDigitizerMode, type ModeView } from '../lib/digitizermode';
 
-  let { control, input = null }: { control: ControlState; input?: InputController | null } = $props();
+  let {
+    control,
+    input = null,
+    onChanged = () => {},
+  }: {
+    control: ControlState;
+    input?: InputController | null;
+    /** A setting kept on the device changed (the unsaved-changes list refreshes). */
+    onChanged?: () => void;
+  } = $props();
 
   const ind = $derived(hidIndicators(control.open, control.hid, control.helper ?? null));
   const st = $derived(control.hidStats);
@@ -43,9 +54,17 @@
   const flow = new ResetFlow();
   let view = $state<ResetView>({ phase: 'idle', message: '' });
   const off = flow.view.subscribe((v) => (view = v));
+  // Pen & touch: shown while the device can switch it; disabled with the reason when not now.
+  const digiMode = $derived(parseDigitizerMode(control.hid?.digitizer_mode));
+  const digiNote = $derived(control.hid?.digitizer_note ?? null);
+  const modeFlow = new ModeFlow(undefined, () => onChanged());
+  let mv = $state<ModeView>({ phase: 'idle', target: null, message: '' });
+  const offMode = modeFlow.view.subscribe((v) => (mv = v));
   onDestroy(() => {
     off();
     flow.destroy();
+    offMode();
+    modeFlow.destroy();
   });
 
   // svelte-ignore state_referenced_locally
@@ -54,6 +73,8 @@
   const effective = input?.effectiveMode;
   // svelte-ignore state_referenced_locally
   const penAsPen = input?.penAsPen;
+  // svelte-ignore state_referenced_locally
+  const palmReject = input?.palmReject;
   const forced = $derived(!!touch && !!effective && $touch === 'direct' && $effective === 'touchpad');
   const digitizer = $derived(control.hid?.digitizer ?? null);
   // The chip that is on: the choice, or what stands in for Touchscreen on a device without it.
@@ -103,6 +124,36 @@
   </div>
 
   <PointerSection {control} {input} />
+  {#if digiMode}
+    <div class="digi" aria-live="polite" data-testid="digitizer-mode">
+      <HelpTip label="Pen & touch">
+        {#snippet head()}<span>Pen &amp; touch</span>{/snippet}
+        {#snippet value()}
+          <span class="touch" role="radiogroup" aria-label="Pen and touch device">
+            {#each DIGITIZER_MODES as m (m.mode)}
+              <button class="chip" role="radio" aria-checked={digiMode === m.mode} class:sel={digiMode === m.mode}
+                disabled={!!digiNote || mv.phase === 'running'} onclick={() => modeFlow.pick(m.mode, digiMode)} data-testid="digitizer-{m.mode}">{m.label}</button>
+            {/each}
+          </span>
+        {/snippet}
+        The USB pen and touchscreen the target sees, beside the keyboard and mouse. Pen: a stylus with pressure, tilt and hover. Touch: a touchscreen with several fingers. Off: pen and touch drive the mouse. Changing it re-plugs the USB device on the target, so the keyboard and mouse drop for a few seconds. It is kept on the device for every viewer; Save keeps it after a restart.
+      </HelpTip>
+      {#if digiNote}<p class="why" data-testid="digitizer-note">{digiNote}</p>{/if}
+      {#if mv.phase === 'confirm' && mv.target}
+        <p class="why">Switch to {modeLabel(mv.target)}? The target will see the USB device re-plug; keyboard and mouse drop for a few seconds.</p>
+        <div class="actions">
+          <button class="text" onclick={() => modeFlow.cancel()}>Cancel</button>
+          <button class="text danger" onclick={() => modeFlow.confirm()} data-testid="digitizer-confirm">Switch</button>
+        </div>
+      {:else if mv.phase === 'running'}
+        <p class="progress"><span class="spin" aria-hidden="true"></span>{mv.message}</p>
+      {:else if mv.phase === 'done'}
+        <p class="ok" role="status" data-testid="digitizer-result">{mv.message}</p>
+      {:else if mv.phase === 'failed'}
+        <p class="err" role="alert" data-testid="digitizer-result">{mv.message}</p>
+      {/if}
+    </div>
+  {/if}
   {#if input && touch}
     <HelpTip label="Touch mode">
       {#snippet head()}<span>Touch</span>{/snippet}
@@ -129,6 +180,13 @@
         </span>
       {/snippet}
       A stylus such as Apple Pencil. As pen: the target gets a real pen, with pressure, tilt, hover, the side button and the eraser where your pen reports them. As mouse: it clicks and drags like a mouse. This browser remembers it.
+    </HelpTip>
+  {/if}
+  {#if input && palmReject && digitizer?.pen && digitizer?.touch}
+    <HelpTip label="Ignore touch while the pen is near">
+      {#snippet head()}<label for="palm-reject">Ignore touch while the pen is near</label>{/snippet}
+      {#snippet value()}<input id="palm-reject" type="checkbox" role="switch" checked={$palmReject} onchange={(e) => input.setPalmReject(e.currentTarget.checked)} data-testid="palm-reject" />{/snippet}
+      Palm rejection, in Touchscreen mode: while the pen hovers or touches, and for 0.3 s after it leaves, fingers are not sent, so a hand resting on the screen does not touch the target. A finger already down when the pen comes is lifted; a finger that came down meanwhile stays ignored until it lifts. This browser remembers it.
     </HelpTip>
   {/if}
 
@@ -187,7 +245,12 @@
   .actionrow { display: grid; grid-template-columns: 1fr 1fr auto; align-items: start; column-gap: 8px; }
   .actionrow > button.text { min-width: 0; }
   .actionrow :global(.helpq) { margin: 0 -4px; align-self: center; }
+  .digi { display: grid; gap: 8px; }
+  .digi p { margin: 0; }
+  .digi > :global(.helprow) { flex-wrap: wrap; row-gap: 6px; }
   .touch { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+  .chip:disabled { cursor: default; }
+  input[type='checkbox'] { width: 28px; height: 28px; accent-color: var(--accent); }
   .touch .chip { justify-items: center; text-align: center; padding: 6px 12px; font-size: 0.85rem; }
   .chip {
     min-height: var(--ctl, 44px);

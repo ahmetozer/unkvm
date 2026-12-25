@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DigitizerSender, effectiveTouch, encPen, encTouch, PenFlag, PenState, penSample, tiltOf, TouchState,
+  DigitizerSender, effectiveTouch, encPen, encTouch, PalmRejection, PenFlag, PenState, penSample, tiltOf, TouchState,
   type PenEventLike, type PenSample,
 } from './digitizer';
 import { Tuning } from './config';
@@ -80,6 +80,96 @@ describe('TouchState', () => {
     expect(t.down(2, 0, 0, 1)).toEqual([]);
     expect(t.move(2, 5, 5)).toEqual([]);
     expect(t.up(2)).toEqual([]);
+  });
+});
+
+describe('TouchState.liftEach', () => {
+  it('lists every finger once with tip off and gives their pointerIds', () => {
+    const t = new TouchState();
+    t.down(10, 1, 1, 10);
+    t.down(11, 2, 2, 10);
+    expect(t.liftEach()).toEqual({
+      frames: [{ contacts: [{ id: 0, tip: false, x: 1, y: 1 }, { id: 1, tip: false, x: 2, y: 2 }], change: true }],
+      pointerIds: [10, 11],
+    });
+    expect(t.size).toBe(0);
+    expect(t.liftEach()).toEqual({ frames: [], pointerIds: [] });
+  });
+});
+
+describe('PalmRejection', () => {
+  function make(grace = 300, stale = 5000) {
+    const clock = { t: 1000 };
+    return { clock, p: new PalmRejection(() => clock.t, grace, stale) };
+  }
+  it('lets fingers through while no pen is near', () => {
+    const { p } = make();
+    expect(p.blocking).toBe(false);
+    expect(p.down(1)).toBe(true);
+    expect(p.ignores(1)).toBe(false);
+    expect(p.up(1)).toBe(false);
+  });
+  it('ignores fingers while the pen is near and for the grace period after it leaves', () => {
+    const { clock, p } = make();
+    expect(p.pen(true)).toBe(true);
+    expect(p.pen(true)).toBe(false); // already near: nothing more to lift
+    expect(p.down(1)).toBe(false);
+    clock.t += 100;
+    p.pen(false);
+    clock.t += 299;
+    expect(p.down(2)).toBe(false);
+    clock.t += 1;
+    expect(p.blocking).toBe(false);
+    expect(p.down(3)).toBe(true);
+  });
+  it('a finger ignored stays ignored until it lifts, after the grace period too', () => {
+    const { clock, p } = make();
+    p.pen(true);
+    p.down(1);
+    p.pen(false);
+    clock.t += 10_000;
+    expect(p.ignores(1)).toBe(true);
+    expect(p.up(1)).toBe(true);
+    expect(p.ignores(1)).toBe(false);
+    expect(p.down(1)).toBe(true);
+  });
+  it('the pen coming back in the grace period asks for a lift again (harmless: fingers down then are ignored)', () => {
+    const { clock, p } = make();
+    p.pen(true);
+    p.pen(false);
+    clock.t += 100;
+    expect(p.pen(true)).toBe(true);
+    expect(p.blocking).toBe(true);
+  });
+  it('fingers lifted when the pen came are ignored until they lift', () => {
+    const { p } = make();
+    p.ignore([7, 8]);
+    expect(p.ignores(7) && p.ignores(8)).toBe(true);
+    p.forgetFingers();
+    expect(p.ignores(7)).toBe(false);
+  });
+  it('a pen silent for too long counts as gone (its leave was lost)', () => {
+    const { clock, p } = make(300, 5000);
+    p.pen(true);
+    clock.t += 5000 + 299;
+    expect(p.blocking).toBe(true);
+    clock.t += 1;
+    expect(p.blocking).toBe(false);
+    expect(p.pen(true)).toBe(true); // back: fingers down meanwhile are lifted
+  });
+  it('off: nothing is blocked and no lift is asked', () => {
+    const { p } = make();
+    p.enabled = false;
+    expect(p.pen(true)).toBe(false);
+    expect(p.down(1)).toBe(true);
+  });
+  it('reset forgets the pen', () => {
+    const { p } = make();
+    p.pen(true);
+    p.down(1);
+    p.reset();
+    expect(p.blocking).toBe(false);
+    expect(p.ignores(1)).toBe(false);
   });
 });
 

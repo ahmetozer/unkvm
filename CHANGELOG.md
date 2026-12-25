@@ -28,6 +28,10 @@ First public version.
   changed at run time (Settings › Input "Pen & touch", `PUT /api/hid/digitizer`, MCP
   `settings_set` `digitizer`; the gadget re-plugs), also on a USB helper, and is written by the
   web UI's Save into the config file of the instance with the gadget.
+- Settings › Input: "Pen & touch" switches the USB digitizer (Off / Pen / Touch / Pen + touch)
+  at run time after a confirmation; palm rejection in Touchscreen mode ignores fingers while the
+  pen is near and for 0.3 s after ("Ignore touch while the pen is near", on by default, per
+  browser).
 - Primary and helper roles connected by the link; the helper provides USB keyboard, mouse,
   sound card and webcam to the target.
 - Sound from the target to the browser (Opus), viewer microphone and camera to the target.

@@ -12,7 +12,7 @@ import { get, writable, type Readable } from 'svelte/store';
 import type { ControlClient } from '../control';
 import { Tuning, defaultTouchMode, type TouchChoice, type TouchMode } from './config';
 import {
-  DigitizerSender, effectiveTouch, PenState, TouchState, type DigitizerCaps, type PenEventLike,
+  DigitizerSender, effectiveTouch, PalmRejection, PenState, TouchState, type DigitizerCaps, type PenEventLike,
 } from './digitizer';
 import {
   clampView, clientToNorm, followPoint, identityView, insidePicture, normToClient, viewCss, zoomAt, type View,
@@ -55,6 +55,9 @@ export interface InputController {
   /** Send a pen as a pen where the device has a pen digitizer (on by default). */
   penAsPen: Readable<boolean>;
   setPenAsPen(on: boolean): void;
+  /** Touchscreen: ignore fingers while the pen is near (on by default). */
+  palmReject: Readable<boolean>;
+  setPalmReject(on: boolean): void;
   /** Relative pointer: a click on the picture locks the browser's pointer (off by default). */
   pointerLock: Readable<boolean>;
   setPointerLock(on: boolean): void;
@@ -90,6 +93,7 @@ export interface InputController {
 const STORE_KEY = 'unkvm.touchMode';
 const LOCK_KEY = 'unkvm.pointerLock';
 const PEN_KEY = 'unkvm.pen';
+const PALM_KEY = 'unkvm.palmReject';
 /** A touch tally is reported this long after the first touch in a window. */
 const TOUCH_REPORT_MS = 5000;
 
@@ -125,16 +129,17 @@ function saveLock(on: boolean): void {
   }
 }
 
-function loadPen(): boolean {
+/** A switch that is on unless this browser stored it off. */
+function loadOn(key: string): boolean {
   try {
-    return localStorage.getItem(PEN_KEY) !== '0';
+    return localStorage.getItem(key) !== '0';
   } catch {
     return true;
   }
 }
-function savePen(on: boolean): void {
+function saveOn(key: string, on: boolean): void {
   try {
-    localStorage.setItem(PEN_KEY, on ? '1' : '0');
+    localStorage.setItem(key, on ? '1' : '0');
   } catch {
     /* not remembered */
   }
@@ -156,7 +161,8 @@ export function attachInput(ctx: InputContext): InputController {
   const fallbackMode = defaultTouchMode(Math.min(screen.width, screen.height));
   const touchMode = writable<TouchChoice>(loadMode() ?? fallbackMode);
   const effectiveMode = writable<TouchChoice>(effectiveTouch(get(touchMode), fallbackMode, null, true));
-  const penAsPen = writable(loadPen());
+  const penAsPen = writable(loadOn(PEN_KEY));
+  const palmReject = writable(loadOn(PALM_KEY));
   const pointerLock = writable(loadLock());
   const softKeyboard = writable(false);
   const keyboardInset = writable(0);
@@ -221,6 +227,7 @@ export function attachInput(ctx: InputContext): InputController {
   let caps: DigitizerCaps | null = null;
   const pen = new PenState();
   const fingers = new TouchState();
+  const palm = new PalmRejection();
   const digi = new DigitizerSender({
     send(m) {
       sender.flush();
@@ -250,6 +257,16 @@ export function attachInput(ctx: InputContext): InputController {
     penLeave();
     digi.touch(fingers.liftAll());
     digi.flush();
+  }
+  /**
+   * The pen is near (in range or touching) or not, mouse or pen alike. When it just came, the
+   * touchscreen's fingers are lifted on the target and ignored until they lift (palm rejection).
+   */
+  function penNear(near: boolean): void {
+    if (!palm.pen(near) || get(effectiveMode) !== 'touchscreen') return;
+    const l = fingers.liftEach();
+    palm.ignore(l.pointerIds);
+    digi.touch(l.frames);
   }
   /** Follow a change of the chosen modes or of what the device has. */
   function applyModes(): void {
@@ -305,12 +322,17 @@ export function attachInput(ctx: InputContext): InputController {
     }),
     touchMode.subscribe(() => applyModes()),
     penAsPen.subscribe(() => applyModes()),
+    palmReject.subscribe((v) => {
+      palm.enabled = v;
+      if (!v) palm.forgetFingers();
+    }),
   );
 
   // --- release everything ---
   function releaseLocal(): void {
     pen.reset();
     fingers.reset();
+    palm.reset();
     digi.reset();
     kb.releaseAll(false);
     sender.reset();
@@ -320,6 +342,7 @@ export function attachInput(ctx: InputContext): InputController {
   }
   function releaseAll(): void {
     liftDigitizer(); // before the release-all, so nothing waiting presses again after it
+    palm.reset();
     kb.releaseAll(true);
     sender.reset();
     rec.cancel();
@@ -395,7 +418,8 @@ export function attachInput(ctx: InputContext): InputController {
     if (e.pointerType === 'touch') {
       countTouch('down');
       if (get(effectiveMode) === 'touchscreen') {
-        if (!paused) digi.touch(fingers.down(e.pointerId, ...wirePoint(e), caps?.contacts ?? 1));
+        // A palm while the pen is near: ignored until it lifts.
+        if (!paused && palm.down(e.pointerId)) digi.touch(fingers.down(e.pointerId, ...wirePoint(e), caps?.contacts ?? 1));
         return;
       }
       if (!rec.has(e.pointerId) && rec.idleSince(e.timeStamp - Tuning.TOUCH_STALE_MS)) {
@@ -426,6 +450,7 @@ export function attachInput(ctx: InputContext): InputController {
         digi.touch(fingers.move(e.pointerId, ...wirePoint(e)));
         return;
       }
+      if (palm.ignores(e.pointerId)) return;
       rec.move(e.pointerId, e.clientX, e.clientY, e.timeStamp);
     } else {
       if (locked && !mouse.absolute) {
@@ -487,6 +512,10 @@ export function attachInput(ctx: InputContext): InputController {
         digi.touch(e.type === 'pointercancel' ? fingers.up(e.pointerId) : fingers.up(e.pointerId, ...wirePoint(e)));
         return;
       }
+      if (palm.up(e.pointerId)) {
+        countTouch(e.type === 'pointercancel' ? 'cancel' : 'up');
+        return;
+      }
       if (e.type === 'pointercancel') {
         countTouch('cancel');
         rec.cancel();
@@ -523,7 +552,7 @@ export function attachInput(ctx: InputContext): InputController {
       if (pen.pressing) pointerUp(e); // still down: the surface never saw this end
       return;
     }
-    if (e.pointerType === 'touch' ? !rec.has(e.pointerId) && !fingers.has(e.pointerId) : !active.has(e.pointerId)) return;
+    if (e.pointerType === 'touch' ? !rec.has(e.pointerId) && !fingers.has(e.pointerId) && !palm.ignores(e.pointerId) : !active.has(e.pointerId)) return;
     if (e.pointerType !== 'touch') countPointer(e.pointerType, 'offPicture');
     pointerUp(e);
   };
@@ -548,6 +577,16 @@ export function attachInput(ctx: InputContext): InputController {
     if (e.pointerType === 'pen' && penIsPen()) penLeave();
     else if (e.pointerType !== 'touch') mouse.breakTrack();
   });
+  // Palm rejection: where the pen is, whether it is sent as a pen or as a mouse. Without hover
+  // the browser sends pointerleave right after the pen's pointerup.
+  const penHere = (e: PointerEvent) => {
+    if (e.pointerType === 'pen') penNear(true);
+  };
+  const penGone = (e: PointerEvent) => {
+    if (e.pointerType === 'pen') penNear(false);
+  };
+  for (const t of ['pointerdown', 'pointermove', 'pointerup']) on(surface, t, penHere);
+  for (const t of ['pointercancel', 'pointerleave']) on(surface, t, penGone);
   on(surface, 'wheel', (e: WheelEvent) => {
     e.preventDefault();
     sender.wheel(wheelTicks(e.deltaY, e.deltaMode));
@@ -562,6 +601,7 @@ export function attachInput(ctx: InputContext): InputController {
     if (e.touches?.length !== 0 || lostTimer !== null) return;
     lostTimer = setTimeout(() => {
       lostTimer = null;
+      palm.forgetFingers();
       if (rec.size > 0 || fingers.size > 0) {
         countTouch('lost');
         rec.cancel();
@@ -674,8 +714,13 @@ export function attachInput(ctx: InputContext): InputController {
     },
     penAsPen: store(penAsPen),
     setPenAsPen(on) {
-      savePen(on);
+      saveOn(PEN_KEY, on);
       penAsPen.set(on);
+    },
+    palmReject: store(palmReject),
+    setPalmReject(on) {
+      saveOn(PALM_KEY, on);
+      palmReject.set(on);
     },
     effectiveMode: store(effectiveMode),
     pointerLock: store(pointerLock),

@@ -19,6 +19,7 @@ const NAMES: Record<string, string> = {
   'hid.pointer': 'pointer',
   'hid.pointer_area': 'captured display',
   'hid.pointer_bars': 'black bars',
+  'hid.otg.digitizer': 'pen & touch',
   'hid.keep_awake.mode': 'keep awake',
   'hid.keep_awake.idle_secs': 'keep awake idle time',
   'hid.keep_awake.radius': 'keep awake radius',

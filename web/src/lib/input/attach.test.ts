@@ -601,4 +601,37 @@ describe('attachInput with a digitizer', () => {
     expect(types()).not.toContain(9);
     expect(types()).toContain(2);
   });
+  it('Touchscreen ignores fingers while the pen is near and for 300 ms after, and lifts those already down', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      await flush();
+      give();
+      input.setTouchMode('touchscreen');
+      finger('pointerdown', { pointerId: 5 });
+      sent.length = 0;
+      pen('pointermove', {}); // the pen hovers: finger 5 is lifted once, with tip 0
+      expect(sent.filter((m) => m[0] === 9)).toEqual([[9, 1, 0, 0, 0, 0, 0, 0]]);
+      sent.length = 0;
+      finger('pointermove', { pointerId: 5, clientX: 10 });
+      finger('pointerdown', { pointerId: 6 }); // the palm
+      pen('pointerleave', {});
+      vi.advanceTimersByTime(299);
+      finger('pointerdown', { pointerId: 7 });
+      vi.advanceTimersByTime(1);
+      finger('pointermove', { pointerId: 6, clientX: 10 }); // still ignored after the grace period
+      finger('pointerup', { pointerId: 5 });
+      finger('pointerup', { pointerId: 6 });
+      finger('pointerup', { pointerId: 7 });
+      expect(types().filter((t) => t !== 8)).toEqual([]);
+      finger('pointerdown', { pointerId: 8 });
+      expect(types().filter((t) => t !== 8)).toEqual([9]);
+      sent.length = 0;
+      input.setPalmReject(false);
+      pen('pointermove', {});
+      finger('pointerdown', { pointerId: 9 });
+      expect(types().filter((t) => t !== 8)).toEqual([9]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

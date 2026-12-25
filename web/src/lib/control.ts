@@ -33,6 +33,10 @@ export interface HidInfo {
   keyboard_output?: string | null; mouse_output?: string | null; connected?: boolean | null;
   /** The pen and touch digitizer (docs/digitizer.md); null or absent without one. */
   digitizer?: DigitizerCaps | null;
+  /** The digitizer mode in force when it can be changed here (`PUT /api/hid/digitizer`); null or absent: it cannot. */
+  digitizer_mode?: string | null;
+  /** Why the mode cannot be changed now; null when it can. */
+  digitizer_note?: string | null;
 }
 
 /** `input_stats` message: what the server received from this browser's control socket. */

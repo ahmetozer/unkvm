@@ -326,7 +326,7 @@
     {/if}
     <section id="sec-input" aria-labelledby="h-input">
       <h3 id="h-input">{sectionTitle('input')}</h3>
-      <InputSection {control} {input} />
+      <InputSection {control} {input} onChanged={() => void pollUnsaved()} />
     </section>
     {#if mediaShown}
       <section id="sec-media" aria-labelledby="h-media">

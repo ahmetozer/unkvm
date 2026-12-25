@@ -196,6 +196,18 @@ export class TouchState {
     return [{ contacts: [...this.all(), lifted], change: true }];
   }
 
+  /**
+   * Every finger up, each listed once with tip off (one frame), and the pointerIds they had (to
+   * ignore until they lift). Nothing when none is down.
+   */
+  liftEach(): { frames: Frame[]; pointerIds: number[] } {
+    if (this.fingers.size === 0) return { frames: [], pointerIds: [] };
+    const pointerIds = [...this.fingers.keys()];
+    const contacts = this.all().map((c) => ({ ...c, tip: false }));
+    this.fingers.clear();
+    return { frames: [{ contacts, change: true }], pointerIds };
+  }
+
   /** Every finger up at once (nothing when none is down). */
   liftAll(): Frame[] {
     if (this.fingers.size === 0) return [];
@@ -205,6 +217,92 @@ export class TouchState {
 
   reset(): void {
     this.fingers.clear();
+  }
+}
+
+/**
+ * Palm rejection for the touchscreen: while the pen is near (in range or touching), and for a
+ * grace period after it leaves, fingers that come down are ignored, and they stay ignored until
+ * they lift, even when the grace period ends first (a palm resting on the screen does not start
+ * a touch in the middle of the next stroke). Fingers already down when the pen arrives are to be
+ * lifted by the caller (`pen()` says when) and are ignored from then on too.
+ */
+export class PalmRejection {
+  enabled = true;
+  private near = false;
+  private lastPenAt = -Infinity;
+  private leftAt = -Infinity;
+  private ignored = new Set<number>();
+
+  constructor(
+    private now: () => number = () => performance.now(),
+    private graceMs: number = Tuning.PALM_GRACE_MS,
+    private staleMs: number = Tuning.PALM_PEN_STALE_MS,
+  ) {}
+
+  private penNear(t: number): boolean {
+    return this.near && t < this.lastPenAt + this.staleMs;
+  }
+
+  /** Touch is held off now: the pen is near or left less than the grace period ago. */
+  get blocking(): boolean {
+    if (!this.enabled) return false;
+    const t = this.now();
+    // A stale pen left when it fell silent.
+    const gone = this.near ? this.lastPenAt + this.staleMs : this.leftAt;
+    return this.penNear(t) || t < gone + this.graceMs;
+  }
+
+  /**
+   * A pen event; `near`: in range or touching. True when the pen just came near and rejection is
+   * on: the fingers down now are to be lifted (and passed to `ignore`).
+   */
+  pen(near: boolean): boolean {
+    const t = this.now();
+    const was = this.penNear(t);
+    if (near) {
+      this.near = true;
+      this.lastPenAt = t;
+    } else if (this.near) {
+      this.near = false;
+      this.leftAt = Math.min(t, this.lastPenAt + this.staleMs);
+    }
+    return this.enabled && near && !was;
+  }
+
+  /** A finger came down: true to send it, false to ignore it until it lifts. */
+  down(pointerId: number): boolean {
+    this.ignored.delete(pointerId); // the same id again: its lift was lost
+    if (!this.blocking) return true;
+    this.ignored.add(pointerId);
+    return false;
+  }
+
+  /** Ignore these fingers until they lift (they were lifted on the target when the pen came). */
+  ignore(pointerIds: number[]): void {
+    for (const id of pointerIds) this.ignored.add(id);
+  }
+
+  ignores(pointerId: number): boolean {
+    return this.ignored.has(pointerId);
+  }
+
+  /** The finger lifted; true when it was ignored (nothing to send). */
+  up(pointerId: number): boolean {
+    return this.ignored.delete(pointerId);
+  }
+
+  /** Forget the ignored fingers (every finger was lifted or lost). */
+  forgetFingers(): void {
+    this.ignored.clear();
+  }
+
+  /** Forget the pen and the fingers (release-all, socket closed). */
+  reset(): void {
+    this.ignored.clear();
+    this.near = false;
+    this.lastPenAt = -Infinity;
+    this.leftAt = -Infinity;
   }
 }
 

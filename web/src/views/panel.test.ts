@@ -374,6 +374,17 @@ describe('InputSection', () => {
   it('no touch hint on a desktop (no touch support in the test environment)', () => {
     expect(page({})).not.toContain('touch-key-hint');
   });
+  it('Pen & touch is shown only where the device can switch it, disabled with the reason', () => {
+    expect(page({})).not.toContain('data-testid="digitizer-mode"');
+    const on = page({ hid: { ...hid, digitizer: { pen: true, touch: false, contacts: 0 }, digitizer_mode: 'pen', digitizer_note: null } });
+    expect(on).toContain('data-testid="digitizer-mode"');
+    expect(on).toMatch(/aria-checked="true"[^>]*data-testid="digitizer-pen"/);
+    expect(on).not.toMatch(/disabled[^>]*data-testid="digitizer-off"/);
+    const note = 'The USB gadget also serves the camera';
+    const off = page({ hid: { ...hid, digitizer_mode: 'off', digitizer_note: note } });
+    expect(off).toMatch(/disabled[^>]*data-testid="digitizer-touch"/);
+    expect(off).toMatch(new RegExp(`data-testid="digitizer-note"[^>]*>${note}`));
+  });
 });
 
 describe('the wake button next to the still-picture hint', () => {

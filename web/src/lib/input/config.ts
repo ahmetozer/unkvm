@@ -48,6 +48,13 @@ export const Tuning = {
   DIGI_BACKLOG_BYTES: 2048,
   /** ...and is looked at again this often. */
   DIGI_BACKLOG_RETRY_MS: 8,
+  /** Palm rejection: fingers stay ignored this long after the pen leaves range. */
+  PALM_GRACE_MS: 300,
+  /**
+   * Palm rejection: a pen in range that sends nothing for this long counts as gone (its leave was
+   * lost), so touch cannot stay blocked for good.
+   */
+  PALM_PEN_STALE_MS: 5000,
 
   // --- View (zoom) ---
   ZOOM_MAX: 6,
