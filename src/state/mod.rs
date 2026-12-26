@@ -70,17 +70,18 @@ pub fn save_video(
     ro: &dyn Fn(&Path) -> bool,
     s: &crate::web::video::VideoSettings,
 ) -> Saved {
-    save_video_full(config_path, ro, s, None, None, None)
+    save_video_full(config_path, ro, s, None, None, None, None)
 }
 
 /// [`save_video`] and, when given, the capture mode (`video.width`, `height`, `fps`) and the
-/// MJPEG decoder choice (`video.jpeg_decoder`).
+/// MJPEG decoder choice (`video.jpeg_decoder`) and the JPEG quality (`video.jpeg_quality`).
 pub fn save_video_full(
     config_path: Option<&Path>,
     ro: &dyn Fn(&Path) -> bool,
     s: &crate::web::video::VideoSettings,
     capture: Option<&crate::video::capture::CaptureMode>,
     jpeg_decoder: Option<&str>,
+    jpeg_quality: Option<u8>,
     encoder: Option<&str>,
 ) -> Saved {
     use toml_edit::value;
@@ -102,6 +103,9 @@ pub fn save_video_full(
         config::set_key(doc, "video", "auto_bitrate", value(s.auto));
         if let Some(d) = jpeg_decoder {
             config::set_key(doc, "video", "jpeg_decoder", value(d));
+        }
+        if let Some(q) = jpeg_quality {
+            config::set_key(doc, "video", "jpeg_quality", value(i64::from(q)));
         }
         if let Some(e) = encoder {
             config::set_key(doc, "video", "encoder", value(e));

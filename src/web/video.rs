@@ -106,6 +106,8 @@ struct SettingsPatch {
     capture: Option<crate::video::capture::CaptureMode>,
     /// `"auto"`, `"software"` or `"hardware"`: the MJPEG decoder, switched live.
     jpeg_decoder: Option<String>,
+    /// JPEG quality of the capture device, 1 to 100; 0: its own. Written to it at once.
+    jpeg_quality: Option<u32>,
     /// `"auto"`, `"hardware"` (H.264) or `"software"` (VP8): the video encoder, switched live.
     encoder: Option<String>,
 }
@@ -154,9 +156,41 @@ async fn reply_json(st: &AppState, settings: VideoSettings) -> Value {
     .expect("settings serialize");
     v["capture"] = capture_json(st).await;
     v["jpeg_decoder"] = json!(st.jpeg_switch.choice().name());
+    v["jpeg_quality"] = quality_json(st).await;
     v["encoder"] = json!(st.encoder_switch.choice().name());
     v["encoder_unavailable"] = encoder_unavailable(st);
     v
+}
+
+/// `jpeg_quality` in the replies: whether this capture device has the setting, the value
+/// (0: its own), how it is written and the last failure.
+async fn quality_json(st: &AppState) -> Value {
+    let info = match st.video.as_ref().and_then(|v| v.quality()).cloned() {
+        Some(q) => tokio::task::spawn_blocking(move || q.info())
+            .await
+            .unwrap_or_default(),
+        None => Default::default(),
+    };
+    json!(info)
+}
+
+async fn change_quality(st: &AppState, value: u8) -> Result<(), Response> {
+    use crate::video::quality::SetError;
+    let unsupported = || {
+        error(
+            StatusCode::CONFLICT,
+            "this capture device has no JPEG quality setting",
+        )
+    };
+    let Some(q) = st.video.as_ref().and_then(|v| v.quality()).cloned() else {
+        return Err(unsupported());
+    };
+    match tokio::task::spawn_blocking(move || q.set(value)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(SetError::Unsupported)) => Err(unsupported()),
+        Ok(Err(SetError::Failed(e))) => Err(error(StatusCode::CONFLICT, e)),
+        Err(e) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
 }
 
 /// `{"hardware": "why"}`: the encoder choices this device cannot make.
@@ -273,12 +307,22 @@ pub(crate) async fn update_settings(st: AppState, body: String) -> Response {
             )
         }
     };
+    let quality = match patch.jpeg_quality.map(u8::try_from) {
+        None => None,
+        Some(Ok(q)) if q <= crate::video::quality::MAX => Some(q),
+        Some(_) => return error(StatusCode::BAD_REQUEST, "jpeg_quality must be 0 to 100"),
+    };
     // The capture mode first: if it fails nothing else of this request is applied.
     let mut capture_pending = false;
     if let Some(m) = patch.capture {
         match change_capture(&st, m).await {
             Ok(pending) => capture_pending = pending,
             Err(r) => return r,
+        }
+    }
+    if let Some(q) = quality {
+        if let Err(r) = change_quality(&st, q).await {
+            return r;
         }
     }
     *st.settings.lock().unwrap_or_else(|e| e.into_inner()) = new;

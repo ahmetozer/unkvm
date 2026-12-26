@@ -93,3 +93,17 @@ export function rateOptions(info: CaptureInfo): number[] {
   const own = info.modes.find((s) => s.width === m.width && s.height === m.height)?.fps ?? [];
   return own.includes(m.fps) ? own : [m.fps, ...own];
 }
+
+/** The capture device's JPEG quality: 1 to 100, 0 for the device's own. */
+export interface JpegQuality {
+  value: number;
+  error: string | null;
+}
+
+/** `jpeg_quality` from a settings reply, or null when the device has no such setting. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function parseQuality(j: any): JpegQuality | null {
+  const q = j?.jpeg_quality;
+  if (q?.supported !== true || !Number.isFinite(q.value)) return null;
+  return { value: q.value, error: typeof q.error === 'string' ? q.error : null };
+}

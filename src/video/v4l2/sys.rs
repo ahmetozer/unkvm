@@ -113,6 +113,8 @@ pub const V4L2_DV_BT_656_1120: u32 = 0;
 
 pub const V4L2_CID_USER_BASE: u32 = 0x0098_0900;
 pub const V4L2_CID_DV_CLASS_BASE: u32 = 0x00a0_0900;
+/// `V4L2_CID_JPEG_CLASS_BASE + 3`.
+pub const V4L2_CID_JPEG_COMPRESSION_QUALITY: u32 = 0x009d_0903;
 pub const V4L2_CID_DV_RX_POWER_PRESENT: u32 = V4L2_CID_DV_CLASS_BASE + 100;
 /// TC358743 private controls (`drivers/media/i2c/tc358743.c`, ustreamer `chip.c`).
 pub const V4L2_CID_USER_TC358743_BASE: u32 = V4L2_CID_USER_BASE + 0x1080;

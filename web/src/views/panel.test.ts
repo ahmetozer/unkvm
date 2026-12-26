@@ -28,6 +28,14 @@ const info: CaptureInfo = {
 const html = (c: unknown, props: any) => render(c as never, { props }).body;
 
 describe('CaptureSection', () => {
+  it('shows the JPEG quality only where the device has it', () => {
+    expect(html(CaptureSection, { initial: info })).not.toContain('jpeg-quality');
+    expect(html(CaptureSection, { initial: info, initialQuality: { value: 0, error: null } })).toContain('device default');
+    const h = html(CaptureSection, { initial: info, initialQuality: { value: 40, error: null } });
+    expect(h).toContain('type="range"');
+    expect(h).toContain('Default</button>');
+  });
+
   it('shows the running mode and every offered size and rate, as plain selects', () => {
     const h = html(CaptureSection, { initial: info });
     // The selects say what is captured: no line repeats it.

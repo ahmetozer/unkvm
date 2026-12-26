@@ -80,7 +80,7 @@ any other change. An open settings panel shows video changes when it is opened a
 
 | Group | Fields |
 |---|---|
-| `video` | `bitrate_kbps` (100-20000), `fps_limit` (0-120, 0: none), `gop` (0-1000), `auto`, `preset`, `capture` `{width, height, fps}` (resolution and frame rate, one of `capture.modes`), `encoder` (`auto`, `hardware`, `software`), `jpeg_decoder` (`auto`, `hardware`, `software`) |
+| `video` | `bitrate_kbps` (100-20000), `fps_limit` (0-120, 0: none), `gop` (0-1000), `auto`, `preset`, `capture` `{width, height, fps}` (resolution and frame rate, one of `capture.modes`), `encoder` (`auto`, `hardware`, `software`), `jpeg_decoder` (`auto`, `hardware`, `software`), `jpeg_quality` (1-100, 0: the capture device's own; `settings_get` gives `{supported, value, backend, error}`, and it can only be set where `supported`) |
 | `pointer` | `mode` (`default`, `absolute`, `relative`; [`[hid] pointer`](config.md)), `area` `[x, y, width, height]` in percent |
 | `keep_awake` | `mode` (`off`, `on_stream`, `always`), `idle_secs`, `radius`, `period_ms`, `interval_ms` ([`[hid.keep_awake]`](config.md)) |
 | `digitizer` | `off`, `pen`, `touch` or `pen+touch`: the USB pen & touch device ([digitizer.md](digitizer.md)); the target sees the USB device re-plug. `settings_get` gives `mode` (null when it cannot be set), `capabilities` and `note` |

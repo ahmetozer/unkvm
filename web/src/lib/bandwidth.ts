@@ -25,6 +25,8 @@ export interface Settings {
   save_error?: string;
   /** The JPEG decoder setting: "auto", "software" or "hardware" (applies to the running pipeline). */
   jpeg_decoder?: 'auto' | 'software' | 'hardware';
+  /** The capture device's JPEG quality; a `PUT` takes the number (0: the device's own). */
+  jpeg_quality?: unknown;
   /** The video encoder setting: "auto", "hardware" (H.264) or "software" (VP8), switched live. */
   encoder?: 'auto' | 'hardware' | 'software';
   /** Only in replies: encoder choices this device cannot make, with the reason. */
@@ -156,7 +158,7 @@ async function call(method: string, body?: unknown): Promise<Settings> {
 
 export const getSettings = () => call('GET');
 export const putSettings = (
-  patch: Partial<Omit<Settings, 'presets' | 'capture' | 'capture_pending' | 'encoder_unavailable'>> & { preset?: string; capture?: { width: number; height: number; fps: number } },
+  patch: Partial<Omit<Settings, 'presets' | 'capture' | 'capture_pending' | 'encoder_unavailable' | 'jpeg_quality'>> & { jpeg_quality?: number; preset?: string; capture?: { width: number; height: number; fps: number } },
 ) => call('PUT', patch);
 
 /** The whole `GET /api/video/stats` document. */
