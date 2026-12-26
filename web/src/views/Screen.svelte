@@ -140,7 +140,7 @@
   .hint {
     position: absolute;
     right: calc(8px + var(--sar));
-    bottom: calc(8px + var(--sab));
+    bottom: calc(8px + var(--sab) + var(--dock-clear, 0px));
     max-width: min(60%, 28rem);
     padding: 4px 10px;
     border-radius: 8px;

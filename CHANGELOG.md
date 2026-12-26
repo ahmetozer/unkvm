@@ -10,6 +10,9 @@ First public version.
 
 ### Added
 
+- Web UI toolbar: more compact, movable anywhere by drag (snapping to six docks) or by keyboard, collapsible to a pill,
+  remembered per browser; it reappears only near itself and hides no clickable area; connected AI
+  clients are an AI button in it.
 - Video: capture from a USB HDMI dongle (UVC, MJPEG or YUYV), an HDMI-CSI bridge (TC358743) or a
   test pattern; WebRTC delivery with bitrate control and presets; encoder order hardware H.264
   (V4L2 M2M), software VP8 (libvpx), MJPEG passthrough ("Lowest latency"); hardware or software

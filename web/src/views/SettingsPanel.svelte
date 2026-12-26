@@ -94,6 +94,7 @@
     initialMedia = null,
     mcp = null,
     refreshMcp = () => {},
+    resetToolbar,
   }: {
     onClose: () => void;
     /** Scroll to this section when the panel opens. */
@@ -140,6 +141,8 @@
     /** AI access (MCP), polled by the main screen; null until known. */
     mcp?: McpState | null;
     refreshMcp?: () => void;
+    /** Put the toolbar back at the top centre (the row is left out without it). */
+    resetToolbar?: () => void;
   } = $props();
 
   // svelte-ignore state_referenced_locally
@@ -253,6 +256,29 @@
     }
   }
 
+  /**
+   * Scroll to the section and stay there while the sections above it still fill in (they load after
+   * the panel opens), until the user touches the panel or 1.5 s have passed.
+   */
+  function follow(box: HTMLElement, id: SectionId): () => void {
+    const go = () => {
+      const el = box.querySelector<HTMLElement>(`#sec-${id}`);
+      if (el) box.scrollTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 8;
+    };
+    go();
+    const types = ['pointerdown', 'wheel', 'touchstart', 'keydown'];
+    const grown = new MutationObserver(go);
+    grown.observe(box, { childList: true, subtree: true, characterData: true });
+    const stop = () => {
+      grown.disconnect();
+      clearTimeout(t);
+      types.forEach((n) => box.removeEventListener(n, stop));
+    };
+    const t = setTimeout(stop, 1500);
+    types.forEach((n) => box.addEventListener(n, stop, { passive: true }));
+    return stop;
+  }
+
   onMount(() => {
     void readInfo(remoteKv());
     const askMedia = () => {
@@ -270,10 +296,7 @@
     html.style.overflow = 'hidden';
     window.addEventListener('keydown', onKey, true);
     closeBtn?.focus({ preventScroll: true });
-    if (section && body) {
-      const el = body.querySelector<HTMLElement>(`#sec-${section}`);
-      if (el) body.scrollTop = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop - 8;
-    }
+    const unfollow = section && body ? follow(body, section) : () => {};
     getSettings().then((s) => (settings = s)).catch((e) => (error = (e as Error).message));
     poll();
     const t = setInterval(poll, 1000);
@@ -286,6 +309,7 @@
       clearInterval(tr);
       clearInterval(tu);
       clearInterval(mediaTimer);
+      unfollow();
       window.removeEventListener('keydown', onKey, true);
       html.style.overflow = was;
       // Back to where the user was (the gear), unless that element is gone.
@@ -362,7 +386,7 @@
     {/if}
     <section id="sec-about" aria-labelledby="h-about">
       <h3 id="h-about">{sectionTitle('about')}</h3>
-      <AboutSection {server} {link} {stats} {control} mjpeg={mode.active === 'mjpeg'} mjpegTransport={mjpegStats.transport} bind:statsOn {signOut} />
+      <AboutSection {server} {link} {stats} {control} mjpeg={mode.active === 'mjpeg'} mjpegTransport={mjpegStats.transport} bind:statsOn {signOut} {resetToolbar} />
     </section>
   </div>
   {#if unsaved}

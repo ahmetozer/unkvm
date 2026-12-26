@@ -18,6 +18,7 @@
     mjpegTransport = null,
     statsOn = $bindable(false),
     signOut,
+    resetToolbar,
   }: {
     server: ServerInfo;
     link: LinkInfo;
@@ -28,6 +29,7 @@
     mjpegTransport?: string | null;
     statsOn?: boolean;
     signOut: () => void;
+    resetToolbar?: () => void;
   } = $props();
 
   const rtt = (v: number | null) => (v === null ? null : `${v.toFixed(v < 10 ? 1 : 0)} ms`);
@@ -61,6 +63,7 @@
     <span>Statistics overlay</span>
     <input type="checkbox" role="switch" bind:checked={statsOn} />
   </label>
+  {#if resetToolbar}<button class="text" onclick={resetToolbar} data-testid="reset-toolbar">Reset toolbar position</button>{/if}
   <button class="text" onclick={signOut}>Log out</button>
 </div>
 

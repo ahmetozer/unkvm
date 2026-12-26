@@ -202,6 +202,36 @@ Messages go out at once, not per frame. Only while the control socket has more t
 do moves merge (the newest wins); tip, barrel, eraser and range changes and fingers going down or
 up are always sent, in order.
 
+## Toolbar
+
+The toolbar (`views/Toolbar.svelte`, pure parts in `lib/toolbardock.ts`) is as wide as its contents
+and can be put anywhere. Released within 32 px of one of six docks (top or bottom, left, centre or
+right; default top centre) it snaps there; elsewhere it stays where it was dropped, and is kept
+whole on screen through resize, rotation and full screen. Below 480 px it spans the width, so only
+its height on the screen differs. It is 36 px per button with a mouse and
+44 px wherever there is a touch screen (below 480 px the buttons share the width).
+
+- **Move it** by the ⋮⋮ handle, the status or the pill (mouse, finger or pen). A press that moves
+  less than 6 px is a tap. While dragging an outline shows the dock it would snap to when one is
+  near, and no input goes to the target.
+- **Collapse it** with a tap on the handle: only a small pill stays (status dot, and "AI" while an
+  AI client has access); a tap on the pill expands it. A double tap on the handle, or Settings >
+  About > Reset toolbar position, puts it back at the top centre.
+- **Auto-hide:** after 3.5 s it shrinks to the pill and comes back when the pointer is within 24 px
+  of the pill. Only the bar or the pill themselves take clicks.
+- **Keyboard:** the handle is a button ("Move toolbar"): arrows move between docks, Enter or Space
+  collapses and expands, Home resets; the new place is announced. These keys are not sent to the
+  target.
+- **AI:** an orange AI button is in the bar while an AI client has access; it opens Settings at AI
+  access.
+
+The place and collapsed state are per browser (`localStorage` `unkvm.toolbar` =
+`{"v":1,"mode":"dock","dock":"tc","collapsed":false}` or
+`{"v":1,"mode":"free","x":0.62,"y":0.81,"collapsed":false}`, `x` and `y` being the centre as
+fractions of the window; anything else means the default). The bar stays above the on-screen keys,
+and the notices near the top or bottom edge move out of its way. Arrows on a free bar move from the
+nearest dock.
+
 ## Keyboard and mouse lights, Wake target, Reset HID
 
 The toolbar has a keep-awake button (`views/KeepAwakeButton.svelte`, a cup) before the K and M
@@ -211,8 +241,7 @@ runs with no page open), then Off again (`nextMode`). The `keep_awake` control m
 button and the section in step in every open page, and like every run-time setting the mode stays
 in memory until Save. The label and tooltip say the mode, what it does now and what the next press
 sets (`buttonText`); the steam moves while the device circles the target's pointer. It is not
-shown until the device has said its keep-awake state. Below 480 px the toolbar's buttons are
-36 px wide (44 px high) so that all of them fit.
+shown until the device has said its keep-awake state.
 
 `views/HidLights.svelte`, the first toolbar button (a tap opens the Settings panel at its Input section; the text below is `views/InputSection.svelte`): a "K" and an "M" each with a light, with
 PiKVM's (kvmd's) meanings (`lib/hidstatus.ts`): **red** (square) the HID microcontroller does
@@ -380,7 +409,7 @@ Sections (`SECTIONS` in `lib/settingspanel.ts`), stacked:
 | Video | mode (WebRTC (H.264) / Lowest latency); presets, bitrate cap, frame rate limit, Auto, and under Live figures the cap / network / encoder rates; in Lowest latency the bandwidth and frame rate limits, and under Live figures the received rate, pictures held back by the cap, skipped because the link was behind, and the delivery (WebSocket or data channel) (`ViewerLimits`); capture resolution and rate and the JPEG quality (`CaptureSection`); picture shape | `GET/PUT /api/video/settings`, `GET /api/video/stats` |
 | Input | keyboard and mouse state (the K and M lights, in words when one is not green), Wake target, Reset HID with its confirmation, Pointer, Pen & touch (the digitizer mode, where the device can switch it), touch mode, Pen and "Ignore touch while the pen is near" (with a pen digitizer; the latter with touch too), Keep awake; under Details what the server received from this browser (keys, moves, buttons, wheel, last key), HID link counters, outputs, lock keys. Keep awake (Off / While streaming / Always, the idle time, under Advanced the radius and speed; `views/KeepAwakeSection.svelte`, `lib/keepawake.ts`), Pointer (Absolute / Relative, the relative pointer's lock, Black bars Auto / Off with what is found now, the captured display's area: presets for two equal displays, custom percentages or from the target's display pixels; `views/PointerSection.svelte`, `lib/pointer.ts`), touch mode (Touchpad / Direct, Touchscreen with a touch digitizer), Pen (As pen / As mouse), palm rejection (per browser), Pen & touch (Off / Pen / Touch / Pen + touch with its confirmation; `lib/digitizermode.ts`), Reset HID with its confirmation | control channel `hid` (with `digitizer`, `digitizer_mode`, `digitizer_note`), `hid_stats`, `input_stats`, `pointer`, `keep_awake`; `POST /api/hid/wake`, `PUT /api/hid/pointer`, `PUT /api/hid/keep_awake`, `PUT /api/hid/digitizer` |
 | Virtual media | what is in the drive and how (CD / Flash), the mode choice for Insert, Eject, the images with size and date, Insert, Delete with a confirmation, unfinished uploads, free space, Upload with a progress bar that resumes after a dropped connection (direct connections only). Hidden without `[media] isodir`; only the reason when unavailable (`views/MediaSection.svelte`, `lib/media.ts`, [virtual-media.md](virtual-media.md)) | `GET /api/media`, `POST /api/media/insert`, `POST /api/media/eject`, `HEAD`/`PUT`/`DELETE /api/media/images/{name}` |
-| AI access | MCP pairing requests (client, address, code; what to allow, for how long; Approve, Deny), the AI clients connected with what they may do and a Disconnect each, tokens held off (Allow again), the `claude mcp add` command, the recent tool calls. Only the "off" hint without `[mcp] enabled`. A request also shows on the main screen, and "AI connected (name)" while a client has access (`views/McpSection.svelte`, `views/McpNotice.svelte`, `lib/mcp.ts`, [mcp.md](mcp.md)) | `GET /api/mcp` (every 3 s while on), `POST /api/mcp/pairing/approve`, `POST /api/mcp/pairing/deny`, `POST /api/mcp/sessions/{id}/disconnect`, `POST /api/mcp/tokens/{name}/resume` |
+| AI access | MCP pairing requests (client, address, code; what to allow, for how long; Approve, Deny), the AI clients connected with what they may do and a Disconnect each, tokens held off (Allow again), the `claude mcp add` command, the recent tool calls. Only the "off" hint without `[mcp] enabled`. A request also shows on the main screen, and the toolbar has an AI button while a client has access (`views/McpSection.svelte`, `views/McpNotice.svelte`, `lib/mcp.ts`, [mcp.md](mcp.md)) | `GET /api/mcp` (every 3 s while on), `POST /api/mcp/pairing/approve`, `POST /api/mcp/pairing/deny`, `POST /api/mcp/sessions/{id}/disconnect`, `POST /api/mcp/tokens/{name}/resume` |
 | Video processing | capture size and rate; active JPEG decoder, decode ms, why not hardware / why it fell back; video encoder, titled after the codec of the latest keyframe ("H.264 encoder", "VP8 encoder", else "Video encoder"; hardware device or software), H.264 level (H.264 only), encode ms (mean of the last 10 s), error and retry, failure count, note; JPEG decoder selector Auto / Software / Hardware; video encoder selector Auto / Hardware (H.264) / Software (VP8), a choice the device cannot make disabled with the reason below. When the encoder or decoder is not active the lines say why and the last figures are shown as old (below) | stats `capture.current`, `video.encoder_active`, `decoder_active`, `last_encode_age_ms`, `last_decode_age_ms`, `h264_viewers`, `mjpeg_viewers`, `video.jpeg_decoder`, `jpeg_decoder_note`, `jpeg_decoder_failed`, `jpeg_decode_ms`, `jpeg_decoder_choice`, `encoder`, `level_idc`, `encode_ms_avg`, `encoder_error`, `encoder_retry_in_ms`, `encoder_failures`, `encoder_note`, `codec`, `encoder_choice`; settings `jpeg_decoder`, `encoder`, `encoder_unavailable` |
 | About and status | version and commit, config storage (read-only or writable), control link, video link (UDP/TCP, local/external, round trip), connected pages, the statistics overlay switch, Log out | stats `server`, `webrtc.sessions[]` (this page's by `client_id`), browser stats, control state |
 
@@ -405,8 +434,9 @@ Origin check as the other settings routes). Save is off with nothing to save or 
 Where the old controls went: bandwidth button and panel -> Settings > Video; K/M lights button ->
 stays on the toolbar and opens Settings > Input (its panel is the Input section); lock-key lights,
 touch-mode button -> Settings > Input; statistics button -> Settings > About ("Statistics overlay");
-log out -> Settings > About. Staying on the toolbar: status, K/M lights, on-screen keys, "Fit the
-screen" (while zoomed), the gear, full screen. The start/retry prompts are on the video itself.
+log out -> Settings > About. Staying on the toolbar: the handle, status, sound, microphone and
+camera, keep awake, K/M lights, on-screen keys, "Fit the screen" (while zoomed), AI (while a client
+has access), the gear, full screen. The start/retry prompts are on the video itself.
 
 ## Installable app (PWA)
 
