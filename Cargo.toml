@@ -47,7 +47,7 @@ rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc
 x509-parser = { version = "0.18", default-features = false }
 time = { version = "0.3", default-features = false, features = ["std"] }
 aws-lc-rs = "1"
-rpassword = "7"
+rpassword = "8"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
 toml_edit = "0.25"
